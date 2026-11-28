@@ -40,14 +40,15 @@ def send_alert(subject: str, body: str) -> None:
 
 def retention(db) -> None:
     trash_days = appsettings.get(db, "trash_days")
-    for d in db.query(m.Document).filter(m.Document.trashed_at < now() - timedelta(days=trash_days)).all():
-        purge(db, d)
+    old = db.query(m.Document).filter(m.Document.trashed_at < now() - timedelta(days=trash_days)).all()
+    purge(db, *old)  # in one pass (processing stopped and shared pages looked up once for all)
+    for d in old:
         db.add(m.AuditLog(action="trash_auto_purged", target=str(d.id)))
-    for ri in db.query(m.RejectedItem).filter(m.RejectedItem.expires_at < now()).all():
-        d = db.get(m.Document, ri.document_id)
-        if d:
-            purge(db, d)
-            db.add(m.AuditLog(action="rejected_expired", target=str(ri.document_id)))
+    expired = db.query(m.Document).join(m.RejectedItem, m.RejectedItem.document_id == m.Document.id) \
+        .filter(m.RejectedItem.expires_at < now()).all()
+    purge(db, *expired)
+    for d in expired:
+        db.add(m.AuditLog(action="rejected_expired", target=str(d.id)))
     db.commit()
     # storage-pressure rule: oldest rejected first, but never younger than the minimum retention
     max_bytes = appsettings.get(db, "rejected_max_mb") * 1024 * 1024

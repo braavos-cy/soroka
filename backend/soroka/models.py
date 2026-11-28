@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text,
-                        UniqueConstraint, text)
+                        UniqueConstraint, Computed, text)
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -172,6 +172,11 @@ class IngestEvent(Base):
     reaction_sent_at: Mapped[datetime | None] = ts()
 
 
+# file type of an original file: its extension in lower case (jpeg = jpg, tif = tiff), or "" when it has none
+_EXT_RAW = r"lower(coalesce(substring(filename from '\.([A-Za-z0-9]{1,10})$'), ''))"
+FILE_EXT_SQL = f"CASE {_EXT_RAW} WHEN 'jpeg' THEN 'jpg' WHEN 'tif' THEN 'tiff' ELSE {_EXT_RAW} END"
+
+
 class FileOriginal(Base):
     __tablename__ = "file_original"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -182,6 +187,7 @@ class FileOriginal(Base):
     filename: Mapped[str] = mapped_column(String(500))
     size: Mapped[int] = mapped_column(BigInteger)
     rendition_key: Mapped[str | None] = mapped_column(String(300))  # office -> PDF preview
+    ext: Mapped[str] = mapped_column(String(10), Computed(FILE_EXT_SQL, persisted=True))  # file type filter
     created_at: Mapped[datetime] = ts(default=now)
 
 
@@ -245,7 +251,9 @@ class Document(Base):
     tags: Mapped[list[Tag]] = relationship(secondary="document_tag", lazy="selectin")
     ingest_event: Mapped[IngestEvent | None] = relationship(lazy="joined")
 
-    __table_args__ = (Index("ix_document_search", "search_vector", postgresql_using="gin"),)
+    __table_args__ = (Index("ix_document_search", "search_vector", postgresql_using="gin"),
+                      Index("ix_document_source_files", "source_file_ids", postgresql_using="gin",
+                            postgresql_ops={"source_file_ids": "jsonb_path_ops"}))
 
 
 class DocumentVersion(Base):
@@ -257,6 +265,8 @@ class DocumentVersion(Base):
     note: Mapped[str] = mapped_column(String(300), default="")
     created_by: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = ts(default=now)
+    __table_args__ = (Index("ix_document_version_pages", "page_ids", postgresql_using="gin",
+                            postgresql_ops={"page_ids": "jsonb_path_ops"}),)
 
 
 class Page(Base):

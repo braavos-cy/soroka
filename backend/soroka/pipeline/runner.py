@@ -818,11 +818,17 @@ def _cancel_jobs(page_ids: set[int], doc_ids: set[int] = frozenset()) -> None:
                 log.warning("could not stop job %s", job_id, exc_info=True)
 
 
-def _pages_in_active_docs(db, exclude_docs: list[int]) -> set[int]:
+def _pages_in_active_docs(db, page_ids: set[int], exclude_docs: list[int]) -> set[int]:
+    """Those of `page_ids` that a live document other than `exclude_docs` holds (looked up through the page_ids
+    index: every live document's pages used to be listed on each trashing)."""
+    if not page_ids:
+        return set()
     rows = db.execute(sa_text(
-        "SELECT DISTINCT CAST(jsonb_array_elements(v.page_ids) AS int) FROM document d "
-        "JOIN document_version v ON v.id = d.current_version_id "
-        "WHERE d.id <> ALL(:d) AND d.trashed_at IS NULL AND d.status <> 'rejected'"), {"d": exclude_docs}).all()
+        "SELECT DISTINCT CAST(e AS int) FROM document d JOIN document_version v ON v.id = d.current_version_id "
+        "CROSS JOIN LATERAL jsonb_array_elements_text(v.page_ids) e "
+        "WHERE v.page_ids @> ANY(CAST(:probes AS jsonb[])) AND d.id <> ALL(:d) AND d.trashed_at IS NULL "
+        "AND d.status <> 'rejected' AND CAST(e AS int) = ANY(:ids)"),
+        {"probes": [f"[{p}]" for p in page_ids], "d": exclude_docs, "ids": list(page_ids)}).all()
     return {r[0] for r in rows}
 
 
@@ -842,7 +848,7 @@ def stop_processing_many(db, docs: list[m.Document]) -> int:
     page_ids = set()
     for v in db.query(m.DocumentVersion).filter(m.DocumentVersion.document_id.in_(doc_ids)).all():
         page_ids.update(v.page_ids or [])
-    page_ids -= _pages_in_active_docs(db, doc_ids)  # a page shared with a live document keeps going
+    page_ids -= _pages_in_active_docs(db, page_ids, doc_ids)  # a page shared with a live document keeps going
     for d in docs:
         if d.status in ("queued", "processing"):
             d.status = "stopped"

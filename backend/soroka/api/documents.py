@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
-from sqlalchemy import Boolean, and_, case, exists, func, literal_column, not_, or_, select, text
+from sqlalchemy import Boolean, Integer, and_, case, cast, exists, func, literal_column, not_, or_, select, text, true
 from sqlalchemy.orm import Session as DB
 
 from .. import appsettings
@@ -23,25 +23,33 @@ from .organize import subtree_ids
 
 router = APIRouter(prefix="/api", tags=["documents"])
 
-# size of a document: its original files as received (source_file_ids is a jsonb array of file_original ids)
-_doc_size = (select(func.coalesce(func.sum(m.FileOriginal.size), 0))
-             .where(m.Document.source_file_ids.op("@>")(func.jsonb_build_array(m.FileOriginal.id)))
-             .correlate(m.Document).scalar_subquery())
+# a document's original files (source_file_ids is a jsonb array of file_original ids). Matched by primary key: the
+# former test "source_file_ids contains this file's id" can use no index, so every document was compared with every
+# file (sorting 20 000 documents by size took minutes)
+_doc_file_id = func.jsonb_array_elements_text(m.Document.source_file_ids).table_valued("value").alias("doc_file")
+
+
+def _doc_files(*cols):
+    """SELECT cols FROM the document's original files: its id list expanded, each file fetched by its key."""
+    return (select(*cols).select_from(_doc_file_id)
+            .join(m.FileOriginal, m.FileOriginal.id == cast(_doc_file_id.c.value, Integer)).correlate(m.Document))
+
+
+# size of a document: its original files as received
+_doc_size = _doc_files(func.coalesce(func.sum(m.FileOriginal.size), 0)).scalar_subquery()
 # sort = "<field>_<asc|desc>"
 _SORT_FIELDS = {"received": m.Document.received_at, "date": m.Document.updated_at, "title": m.Document.title,
                 "size": _doc_size, "pages": m.Document.page_count}
 SORTS = {f"{k}_{d}": getattr(col, d)() for k, col in _SORT_FIELDS.items() for d in ("asc", "desc")}
 SORTS["title"] = SORTS["title_asc"]  # older links
 
-# file type of an original file: its extension in lower case (jpeg = jpg, tif = tiff), or "" when it has none
-_ext_raw = func.lower(func.coalesce(func.substring(m.FileOriginal.filename, r"\.([A-Za-z0-9]{1,10})$"), ""))
-_file_ext = case((_ext_raw == "jpeg", "jpg"), (_ext_raw == "tif", "tiff"), else_=_ext_raw)
-_doc_has_file = m.Document.source_file_ids.op("@>")(func.jsonb_build_array(m.FileOriginal.id))
+_file_ext = m.FileOriginal.ext  # jpeg = jpg, tif = tiff, "" without an extension
 
 
 def _page_exists(status: str) -> str:
-    """SQL: one of the document's current pages has this status."""
-    return ("EXISTS (SELECT 1 FROM document_version v JOIN page pg ON v.page_ids @> to_jsonb(pg.id) "
+    """SQL: one of the document's current pages has this status (pages looked up by id, not by scanning them all)."""
+    return ("EXISTS (SELECT 1 FROM document_version v CROSS JOIN LATERAL jsonb_array_elements_text(v.page_ids) e(pid) "
+            "JOIN page pg ON pg.id = CAST(e.pid AS int) "
             f"WHERE v.id = document.current_version_id AND pg.status = '{status}')")
 
 
@@ -146,7 +154,7 @@ def list_documents(
         qry = qry.filter(m.Document.source_platform.in_(source.split(",")))
     if file_type:  # extensions of the original files (any of them, for documents made of several files)
         exts = [{"jpeg": "jpg", "tif": "tiff"}.get(x, x) for x in file_type.lower().replace(".", "").split(",")]
-        qry = qry.filter(exists().where(and_(_doc_has_file, _file_ext.in_(exts))))
+        qry = qry.filter(_doc_files(literal_column("1")).where(_file_ext.in_(exts)).exists())
     if language:
         qry = qry.filter(m.Document.language.in_(language.split(",")))
     if status:
@@ -279,7 +287,9 @@ def suggest(field: str, q: str = "", limit: int = Query(20, ge=1, le=100), p: Pr
                 e["label"] = f"{e['value']} · {', '.join(extra[:2])}"
         return out
     if field == "file_type":  # every file type there is, most used first (not filtered by the typed text)
-        rows = (db.query(_file_ext, n).join(m.Document, _doc_has_file)
+        fids = func.jsonb_array_elements_text(m.Document.source_file_ids).table_valued("value").lateral()
+        rows = (db.query(_file_ext, n).select_from(m.Document).join(fids, true())
+                .join(m.FileOriginal, m.FileOriginal.id == cast(fids.c.value, Integer))
                 .filter(m.Document.trashed_at.is_(None), m.Document.status != "rejected", _file_ext != "")
                 .group_by(_file_ext).order_by(n.desc(), _file_ext).limit(limit).all())
         return [{"value": e, "label": e.upper(), "count": c} for e, c in rows]
@@ -513,36 +523,35 @@ class PurgeIn(BaseModel):
 def purge_documents(body: PurgeIn, request: Request, p: Principal = Depends(admin), db: DB = Depends(get_db)):
     """Permanent deletion of several documents in one request (the selection in Trash / Rejected)."""
     docs = db.query(m.Document).filter(m.Document.id.in_(body.ids or [-1])).all()
-    stop_processing(db, *docs)  # all at once, not per document
+    purge(db, *docs)  # all at once, not per document
     for d in docs:
-        purge(db, d, stopped=True)
         audit(db, p, "document_purged", d.id, client_ip(request))
     db.commit()
     return {"ok": True, "count": len(docs)}
 
 
-def purge(db: DB, d: m.Document, stopped: bool = False) -> None:
+def purge(db: DB, *docs: m.Document, stopped: bool = False) -> None:
+    """Delete documents for good with everything derived from them. Many at once in one pass (emptying a large
+    trash): processing is stopped and shared pages are looked up once for all of them. Caller commits."""
+    docs = tuple(d for d in docs if d is not None)
+    if not docs:
+        return
     if not stopped:
-        stop_processing(db, d)  # no job keeps working on pages that are about to disappear
+        stop_processing(db, *docs)  # no job keeps working on pages that are about to disappear
     st = storage()
-    page_ids = set()
-    for v in db.query(m.DocumentVersion).filter_by(document_id=d.id).all():
-        page_ids.update(v.page_ids)
-    # pages shared with other documents (copied pages) are kept; looked up in the database, not by loading every
-    # other document's versions (emptying a large trash did that once per document)
-    shared = {r[0] for r in db.execute(text(
-        "SELECT DISTINCT CAST(e AS int) FROM document_version v CROSS JOIN LATERAL jsonb_array_elements(v.page_ids) e "
-        "WHERE v.document_id <> :d AND CAST(e AS int) = ANY(:ids)"), {"d": d.id, "ids": list(page_ids)})} \
-        if page_ids else set()
-    for pid in page_ids - shared:
+    doc_ids = [d.id for d in docs]
+    page_ids = {pid for (pids,) in db.query(m.DocumentVersion.page_ids)
+                .filter(m.DocumentVersion.document_id.in_(doc_ids)) for pid in pids or []}
+    for pid in page_ids - _pages_used_elsewhere(db, page_ids, doc_ids):  # copied pages stay with their documents
         pg = db.get(m.Page, pid)
         if pg:
             st.delete_prefix(f"pages/{pid}")
             db.delete(pg)
-    st.delete_prefix(f"documents/{d.id}")
-    file_ids = list(d.source_file_ids or [])
-    ev_id = d.ingest_event_id
-    db.delete(d)
+    file_ids = {fid for d in docs for fid in d.source_file_ids or []}
+    ev_ids = {d.ingest_event_id for d in docs if d.ingest_event_id}
+    for d in docs:
+        st.delete_prefix(f"documents/{d.id}")
+        db.delete(d)
     db.flush()
     for fid in file_ids:
         fo = db.get(m.FileOriginal, fid)
@@ -553,18 +562,27 @@ def purge(db: DB, d: m.Document, stopped: bool = False) -> None:
             st.delete(fo.blob_key)
         st.delete(fo.rendition_key)
         db.delete(fo)
-    if ev_id and not db.query(m.Document).filter_by(ingest_event_id=ev_id).count():
-        ev = db.get(m.IngestEvent, ev_id)
-        if ev:
-            db.delete(ev)
+    for ev_id in ev_ids:
+        if not db.query(m.Document).filter_by(ingest_event_id=ev_id).count():
+            ev = db.get(m.IngestEvent, ev_id)
+            if ev:
+                db.delete(ev)
+
+
+def _pages_used_elsewhere(db: DB, page_ids: set[int], doc_ids: list[int]) -> set[int]:
+    """Those of `page_ids` that versions of other documents hold (found through the page_ids index)."""
+    if not page_ids:
+        return set()
+    return {r[0] for r in db.execute(text(
+        "SELECT DISTINCT CAST(e AS int) FROM document_version v CROSS JOIN LATERAL jsonb_array_elements_text(v.page_ids) e "
+        "WHERE v.page_ids @> ANY(CAST(:probes AS jsonb[])) AND v.document_id <> ALL(:docs) AND CAST(e AS int) = ANY(:ids)"),
+        {"probes": [f"[{p}]" for p in page_ids], "docs": doc_ids, "ids": list(page_ids)})}
 
 
 @router.post("/trash/empty")
 def empty_trash(request: Request, p: Principal = Depends(admin), db: DB = Depends(get_db)):
     docs = db.query(m.Document).filter(m.Document.trashed_at.is_not(None)).all()
-    stop_processing(db, *docs)
-    for d in docs:
-        purge(db, d, stopped=True)
+    purge(db, *docs)
     audit(db, p, "trash_emptied", "", client_ip(request), count=len(docs))
     db.commit()
     return {"purged": len(docs)}
@@ -863,15 +881,13 @@ def review_queue(include_medium: bool = False, limit: int = Query(100, ge=1, le=
                  db: DB = Depends(get_db)):
     tiers = ["low", "medium"] if include_medium else ["low"]
     rows = db.execute(text("""
-        SELECT pg.id AS page_id, d.id AS document_id, d.title, pg.tier, pg.stages, d.received_at,
-               (SELECT ord FROM jsonb_array_elements(v.page_ids) WITH ORDINALITY e(pid, ord)
-                 WHERE e.pid = to_jsonb(pg.id) LIMIT 1) AS page_no
+        SELECT pg.id AS page_id, d.id AS document_id, d.title, pg.tier, pg.stages, d.received_at, e.ord AS page_no
         FROM document d
         JOIN document_version v ON v.id = d.current_version_id
-        JOIN page pg ON v.page_ids @> jsonb_build_array(pg.id)
-        WHERE d.trashed_at IS NULL AND d.status IN ('ready', 'processing', 'rejected')
+        CROSS JOIN LATERAL jsonb_array_elements_text(v.page_ids) WITH ORDINALITY e(pid, ord)
+        JOIN page pg ON pg.id = CAST(e.pid AS int)
+        WHERE d.trashed_at IS NULL AND d.status IN ('ready', 'processing')
           AND pg.reviewed = false AND pg.status = 'ready' AND pg.tier = ANY(:tiers)
-          AND (d.status <> 'rejected')
         ORDER BY d.received_at DESC LIMIT :lim"""), {"tiers": tiers, "lim": limit}).mappings().all()
     out = []
     for r in rows:
