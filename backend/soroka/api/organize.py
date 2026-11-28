@@ -2,6 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import func, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DB
 
 from .. import appsettings
@@ -45,7 +46,11 @@ def create_folder(body: FolderIn, request: Request, p: Principal = Depends(ui_us
         raise HTTPException(409, "folder_exists")
     f = m.Folder(name=name, parent_id=body.parent_id)
     db.add(f)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:  # created at the same moment by another request (two uploads into one new folder)
+        db.rollback()
+        raise HTTPException(409, "folder_exists")
     audit(db, p, "folder_created", f.id, client_ip(request), name=name)
     db.commit()
     return {"id": f.id}

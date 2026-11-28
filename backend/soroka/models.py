@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text,
-                        UniqueConstraint)
+                        UniqueConstraint, text)
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -193,7 +193,9 @@ class Folder(Base):
     name: Mapped[str] = mapped_column(String(300))
     is_system: Mapped[bool] = mapped_column(Boolean, default=False)  # legacy (Inbox), unused
     created_at: Mapped[datetime] = ts(default=now)
-    __table_args__ = (UniqueConstraint("parent_id", "name"),)
+    # the constraint ignores parent_id NULL: top-level names get their own unique index
+    __table_args__ = (UniqueConstraint("parent_id", "name"),
+                      Index("uq_folder_root_name", "name", unique=True, postgresql_where=text("parent_id IS NULL")))
 
 
 class Tag(Base):

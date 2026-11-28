@@ -8,6 +8,7 @@ from datetime import datetime
 from urllib.parse import unquote
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as DB
 
 from . import models as m
@@ -108,9 +109,12 @@ def _ensure_folder_path(db: DB, root_id: int | None, parts: list[str]) -> int | 
             continue
         f = db.query(m.Folder).filter_by(parent_id=fid, name=name).first()
         if f is None:
-            f = m.Folder(parent_id=fid, name=name)
-            db.add(f)
-            db.flush()
+            try:
+                with db.begin_nested():  # another ingest may create the same folder at this moment
+                    f = m.Folder(parent_id=fid, name=name)
+                    db.add(f)
+            except IntegrityError:
+                f = db.query(m.Folder).filter_by(parent_id=fid, name=name).one()
         fid = f.id
     return fid
 

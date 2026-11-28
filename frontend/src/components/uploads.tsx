@@ -70,16 +70,35 @@ function putChunk(url: string, blob: Blob, onProgress: (n: number) => void, setX
   })
 }
 
-async function ensureFolder(root: number | null, path: string[]): Promise<number | null> {
-  if (!path.length) return root
-  const known = await api<Folder[]>('/api/folders')
+// one folder lookup / creation at a time: two uploads from the same new sub-folder (they run in parallel) both found
+// it missing and both created it, and the second failed with folder_exists
+let folderLock: Promise<unknown> = Promise.resolve()
+
+function ensureFolder(root: number | null, path: string[]): Promise<number | null> {
+  if (!path.length) return Promise.resolve(root)
+  const run = folderLock.then(() => createPath(root, path))
+  folderLock = run.catch(() => {})
+  return run
+}
+
+async function createPath(root: number | null, path: string[]): Promise<number | null> {
+  let known = await api<Folder[]>('/api/folders')
   let cur = root
   for (const name of path) {
     const hit = known.find((f) => f.parent_id === cur && f.name === name)
     if (hit) { cur = hit.id; continue }
-    const r = await api('/api/folders', { body: { name, parent_id: cur } })
-    known.push({ id: r.id, parent_id: cur, name } as Folder)
-    cur = r.id
+    try {
+      const r = await api('/api/folders', { body: { name, parent_id: cur } })
+      known.push({ id: r.id, parent_id: cur, name } as Folder)
+      cur = r.id
+    } catch (e) {
+      // created meanwhile elsewhere (another tab, another user): use that one
+      if (!(e instanceof ApiError && e.status === 409)) throw e
+      known = await api<Folder[]>('/api/folders')
+      const made = known.find((f) => f.parent_id === cur && f.name === name)
+      if (!made) throw e
+      cur = made.id
+    }
   }
   return cur
 }
