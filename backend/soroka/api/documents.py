@@ -2,6 +2,7 @@
 import os
 import tempfile
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
@@ -128,114 +129,109 @@ def first_pages(db: DB, docs: list[m.Document]) -> dict[int, tuple[int, str | No
     return {d: (pid, render_id(thumbs.get(pid))) for d, pid in first.items()}
 
 
-@router.get("/documents")
-def list_documents(
-        q: str = "", folder_id: int | None = None, subfolders: bool = False, unfiled: bool = False,
-        tags_all: str = "", tags_any: str = "", tags_not: str = "",
-        source: str = "", file_type: str = "", language: str = "", status: str = "",
-        review: str = "", sender: str = "", chat: str = "",
-        received_from: str | None = None, received_to: str | None = None,
-        date_from: str | None = None, date_to: str | None = None,
-        view: str = "active", sort: str = "received_desc", offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=1000),
-        p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
-    qry = db.query(m.Document)
-    if view == "trash":
-        qry = qry.filter(m.Document.trashed_at.is_not(None))
-    elif view == "rejected":
-        qry = qry.filter(m.Document.trashed_at.is_(None), m.Document.status == "rejected")
-    else:
-        qry = qry.filter(m.Document.trashed_at.is_(None), m.Document.status != "rejected")
-    if folder_id is not None:
-        ids = subtree_ids(db, folder_id) if subfolders else [folder_id]
-        qry = qry.filter(m.Document.folder_id.in_(ids))
-    elif unfiled:  # "Not in folders": documents no folder holds
-        qry = qry.filter(m.Document.folder_id.is_(None))
-    for t in _ids(tags_all):
-        qry = qry.filter(exists().where(and_(m.DocumentTag.document_id == m.Document.id, m.DocumentTag.tag_id == t)))
-    if any_ := _ids(tags_any):
-        qry = qry.filter(exists().where(and_(m.DocumentTag.document_id == m.Document.id,
-                                             m.DocumentTag.tag_id.in_(any_))))
-    if not_ids := _ids(tags_not):
-        qry = qry.filter(~exists().where(and_(m.DocumentTag.document_id == m.Document.id,
-                                              m.DocumentTag.tag_id.in_(not_ids))))
-    if source:
-        qry = qry.filter(m.Document.source_platform.in_(source.split(",")))
-    if file_type:  # extensions of the original files (any of them, for documents made of several files)
-        exts = [{"jpeg": "jpg", "tif": "tiff"}.get(x, x) for x in file_type.lower().replace(".", "").split(",")]
-        qry = qry.filter(_doc_files(literal_column("1")).where(_file_ext.in_(exts)).exists())
-    if language:
-        qry = qry.filter(m.Document.language.in_(language.split(",")))
-    if status:
-        qry = qry.filter(m.Document.status.in_(status.split(",")))
-    # the Status filter (named "review" in links from before it had the error state)
-    # needs review / check / OK follow the list's badge (needs_review ? "needs review" : tier), finished documents only
-    # (one being reprocessed keeps its last run's tier until it is done)
-    flagged = or_(m.Document.needs_review.is_(True), m.Document.tier == "low")
-    if review == "needs_review":
-        qry = qry.filter(m.Document.status == "ready", flagged)
-    elif review == "check":
-        qry = qry.filter(m.Document.status == "ready", ~flagged, m.Document.tier == "medium")
-    elif review == "ok":
-        qry = qry.filter(m.Document.status == "ready", ~flagged, m.Document.tier == "high", ~_has_error)
-    elif review == "error":
-        qry = qry.filter(_has_error)
-    elif review == "queued":
-        qry = qry.filter(_is_queued)
-    elif review == "processing":
-        qry = qry.filter(_is_processing)
-    if sender or chat:
-        qry = qry.join(m.IngestEvent, m.IngestEvent.id == m.Document.ingest_event_id)
-        if sender:
-            qry = qry.filter(_sender_match(sender))
-        if chat:
-            qry = qry.filter(m.IngestEvent.chat_name.ilike(contains_pattern(chat), escape="\\"))
-    if received_from:
-        qry = qry.filter(m.Document.received_at >= _date(received_from))
-    if received_to:
-        qry = qry.filter(m.Document.received_at < _date(received_to) + timedelta(days=1))
-    if date_from:
-        qry = qry.filter(m.Document.updated_at >= _date(date_from))
-    if date_to:
-        qry = qry.filter(m.Document.updated_at < _date(date_to) + timedelta(days=1))
+@dataclass
+class DocFilters:
+    """The list's filters (query parameters of GET /documents)."""
+    folder_id: int | None = None
+    subfolders: bool = False
+    unfiled: bool = False
+    tags_all: str = ""
+    tags_any: str = ""
+    tags_not: str = ""
+    source: str = ""
+    file_type: str = ""
+    language: str = ""
+    status: str = ""
+    review: str = ""  # the Status filter (named "review" in links from before it had the error state)
+    sender: str = ""
+    chat: str = ""
+    received_from: str | None = None
+    received_to: str | None = None
+    date_from: str | None = None
+    date_to: str | None = None
+    view: str = "active"  # active | trash | rejected
 
+    def apply(self, db: DB, qry):
+        if self.view == "trash":
+            qry = qry.filter(m.Document.trashed_at.is_not(None))
+        elif self.view == "rejected":
+            qry = qry.filter(m.Document.trashed_at.is_(None), m.Document.status == "rejected")
+        else:
+            qry = qry.filter(m.Document.trashed_at.is_(None), m.Document.status != "rejected")
+        if self.folder_id is not None:
+            qry = qry.filter(m.Document.folder_id.in_(subtree_ids(db, self.folder_id) if self.subfolders
+                                                      else [self.folder_id]))
+        elif self.unfiled:  # "Not in folders": documents no folder holds
+            qry = qry.filter(m.Document.folder_id.is_(None))
+        qry = self._tags(qry)
+        if self.source:
+            qry = qry.filter(m.Document.source_platform.in_(self.source.split(",")))
+        if self.file_type:  # extensions of the original files (any of them, for documents made of several files)
+            exts = [{"jpeg": "jpg", "tif": "tiff"}.get(x, x) for x in self.file_type.lower().replace(".", "").split(",")]
+            qry = qry.filter(_doc_files(literal_column("1")).where(_file_ext.in_(exts)).exists())
+        if self.language:
+            qry = qry.filter(m.Document.language.in_(self.language.split(",")))
+        if self.status:
+            qry = qry.filter(m.Document.status.in_(self.status.split(",")))
+        if self.review in _REVIEW:
+            qry = qry.filter(*_REVIEW[self.review])
+        if self.sender or self.chat:
+            qry = qry.join(m.IngestEvent, m.IngestEvent.id == m.Document.ingest_event_id)
+            if self.sender:
+                qry = qry.filter(_sender_match(self.sender))
+            if self.chat:
+                qry = qry.filter(m.IngestEvent.chat_name.ilike(contains_pattern(self.chat), escape="\\"))
+        for col, start, end in ((m.Document.received_at, self.received_from, self.received_to),
+                                (m.Document.updated_at, self.date_from, self.date_to)):
+            if start:
+                qry = qry.filter(col >= _date(start))
+            if end:
+                qry = qry.filter(col < _date(end) + timedelta(days=1))
+        return qry
+
+    def _tags(self, qry):
+        def tagged(cond):
+            return exists().where(and_(m.DocumentTag.document_id == m.Document.id, cond))
+        for t in _ids(self.tags_all):
+            qry = qry.filter(tagged(m.DocumentTag.tag_id == t))
+        if any_ := _ids(self.tags_any):
+            qry = qry.filter(tagged(m.DocumentTag.tag_id.in_(any_)))
+        if not_ids := _ids(self.tags_not):
+            qry = qry.filter(~tagged(m.DocumentTag.tag_id.in_(not_ids)))
+        return qry
+
+
+# Status filter: needs review / check / OK follow the list's badge (needs_review ? "needs review" : tier), finished
+# documents only (one being reprocessed keeps its last run's tier until it is done)
+_flagged = or_(m.Document.needs_review.is_(True), m.Document.tier == "low")
+_REVIEW = {
+    "needs_review": (m.Document.status == "ready", _flagged),
+    "check": (m.Document.status == "ready", ~_flagged, m.Document.tier == "medium"),
+    "ok": (m.Document.status == "ready", ~_flagged, m.Document.tier == "high", ~_has_error),
+    "error": (_has_error,),
+    "queued": (_is_queued,),
+    "processing": (_is_processing,),
+}
+
+
+@router.get("/documents")
+def list_documents(f: DocFilters = Depends(), q: str = "", sort: str = "received_desc",
+                   offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=1000),
+                   p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
+    qry = f.apply(db, db.query(m.Document))
     tsq, terms = build_tsquery(db, q) if q.strip() else (None, [])
-    total = None
     if tsq is not None:
-        qry = qry.filter(m.Document.search_vector.op("@@")(tsq), *exact_filters(q))  # "quoted phrases": exact wording
-        keep = exact_hit_filter(q) or (lambda hit: True)
-        total = qry.count()
-        # documents that contain the words as a phrase come first, then the ones that only contain all the words
-        phrase = phrase_match(q)
-        order = ([case((phrase, 0), else_=1)] if phrase is not None else []) + [rank(tsq).desc(),
-                                                                                  m.Document.received_at.desc()]
-        heads = headlines_by_part(tsq, q)  # 3 columns, or 6 when the query also reads as a phrase
-        rows = qry.add_columns(*heads).order_by(*order).offset(offset).limit(limit).all()
-        # every occurrence with the part it was found in: file title, context (chat, sender, caption, tags), text;
-        # in each part the whole phrase first, then the places with only some of the words
-        docs = []
-        for r in rows:
-            hits = []
-            for n, part in enumerate(HIT_PARTS):
-                loose = [x for x in split_hits(r[1 + n]) if keep(x)]
-                whole = split_hits(r[4 + n]) if len(heads) == 6 else []
-                # each list is in text order, which is what locate_hits needs to tell repeated lines apart
-                hits += locate_hits(r[0], part, whole) + locate_hits(r[0], part, merge_hits(whole, loose)[len(whole):])
-            docs.append((r[0], hits))
+        total, docs = _search(qry, tsq, q, offset, limit)
     else:
         total = qry.count()
-        docs = [(d, None) for d in qry.order_by(SORTS.get(sort, SORTS["received_desc"]), m.Document.id.desc())
+        docs = [(d, []) for d in qry.order_by(SORTS.get(sort, SORTS["received_desc"]), m.Document.id.desc())
                 .offset(offset).limit(limit).all()]
     fp = first_pages(db, [d for d, _ in docs])
     items = []
     for d, hits in docs:
-        hits = hits or []
         # the title usually is the file name: one "title" line is enough
-        titled = False
-        for h in list(hits):
-            if h["where"] == "title":
-                if titled:
-                    hits.remove(h)
-                titled = True
+        first_title = next((i for i, h in enumerate(hits) if h["where"] == "title"), None)
+        hits = [h for i, h in enumerate(hits) if h["where"] != "title" or i == first_title]
         items.append({**doc_summary(d, *fp.get(d.id, (None, None)),
                                     snippet=" … ".join(h["text"] for h in hits[:2]) or None), "hits": hits})
     waiting = waiting_docs(db, [it["id"] for it in items if it["status"] == "processing"])
@@ -243,6 +239,30 @@ def list_documents(
         if it["id"] in waiting:
             it["status"] = "queued"
     return {"total": total, "terms": terms, "items": items}
+
+
+def _search(qry, tsq, q: str, offset: int, limit: int) -> tuple[int, list[tuple[m.Document, list[dict]]]]:
+    """One page of search results: (total, [(document, its hits)]). Documents holding the words as a phrase come
+    first, then those that only hold all the words. Every occurrence comes with the part it was found in (file
+    title, context: chat, sender, caption, tags, or text); in each part the whole phrase first, then the places
+    with only some of the words."""
+    qry = qry.filter(m.Document.search_vector.op("@@")(tsq), *exact_filters(q))  # "quoted phrases": exact wording
+    keep = exact_hit_filter(q) or (lambda hit: True)
+    total = qry.count()
+    phrase = phrase_match(q)
+    order = ([case((phrase, 0), else_=1)] if phrase is not None else []) + [rank(tsq).desc(),
+                                                                              m.Document.received_at.desc()]
+    heads = headlines_by_part(tsq, q)  # 3 columns, or 6 when the query also reads as a phrase
+    docs = []
+    for r in qry.add_columns(*heads).order_by(*order).offset(offset).limit(limit).all():
+        hits = []
+        for n, part in enumerate(HIT_PARTS):
+            loose = [x for x in split_hits(r[1 + n]) if keep(x)]
+            whole = split_hits(r[4 + n]) if len(heads) == 6 else []
+            # each list is in text order, which is what locate_hits needs to tell repeated lines apart
+            hits += locate_hits(r[0], part, whole) + locate_hits(r[0], part, merge_hits(whole, loose)[len(whole):])
+        docs.append((r[0], hits))
+    return total, docs
 
 
 def _sender_match(s: str):
