@@ -11,6 +11,11 @@
 		Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-src 'self' blob:; object-src 'none'"
 	}
 	handle /api/* {
+		# connectors (WhatsApp, Telegram) talk to the api container directly (CORE_URL=http://api:8000):
+		# their part of the API is not served to the outside, so a leaked or guessed token is no use from there
+		@connector header X-Connector-Token *
+		respond @connector 403
+		respond /api/connector/* 403
 		reverse_proxy api:8000
 	}
 	handle {

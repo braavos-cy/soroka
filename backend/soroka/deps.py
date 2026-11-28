@@ -167,9 +167,26 @@ def admin_reauth(p: Principal = Depends(require_reauth)) -> Principal:
     return p
 
 
+# the values shipped in config.py / .env.example: known to everyone, so never accepted
+_PUBLIC_CONNECTOR_TOKENS = {"change-me", "change-me-long-random"}
+CONNECTOR_TOKEN_MIN_LEN = 24
+
+
+@lru_cache
+def connector_token() -> str | None:
+    """The connector token, or None when it is one of the published defaults or too short (connectors are refused
+    then: the connector API is reachable through the web server, and it can save files and read the private code)."""
+    tok = settings().connector_token
+    if tok in _PUBLIC_CONNECTOR_TOKENS or len(tok) < CONNECTOR_TOKEN_MIN_LEN:
+        log.error("CONNECTOR_TOKEN is a default or shorter than %d characters: connectors are refused until it is "
+                  "changed in .env", CONNECTOR_TOKEN_MIN_LEN)
+        return None
+    return tok
+
+
 def connector(request: Request) -> Principal:
-    tok = request.headers.get("x-connector-token", "")
-    if not tok or not hmac.compare_digest(tok, settings().connector_token):
+    tok, expected = request.headers.get("x-connector-token", ""), connector_token()
+    if not tok or expected is None or not hmac.compare_digest(tok, expected):
         raise HTTPException(401, "bad_connector_token")
     return Principal(user=None, connector=True)
 

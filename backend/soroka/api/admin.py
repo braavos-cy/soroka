@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session as DB
 from .. import appsettings
 from .. import models as m
 from ..db import get_db, now
-from ..deps import Principal, admin, admin_reauth, audit, client_ip
+from ..deps import Principal, admin, admin_reauth, audit, client_ip, require_reauth
 from ..jobs import queue_lengths
 from ..security import check_password_policy, hash_password
 from ..storage import storage
@@ -71,6 +71,11 @@ def update_user(uid: int, body: UserPatch, request: Request, p: Principal = Depe
         raise HTTPException(404)
     if u.id == p.user.id and (body.role == "user" or body.is_active is False):
         raise HTTPException(400, "cannot_demote_self")
+    if (body.role in ("user", "admin") and body.role != u.role) or body.is_active is False or body.reset_2fa \
+            or body.password:
+        # a new password or no 2FA for someone else, a role change, a deactivation: as strong as deleting the
+        # account, so they need a fresh re-authentication too (the UI asks for it and retries)
+        require_reauth(p)
     changes = {}
     if body.name is not None:
         u.name = body.name[:200]
@@ -121,9 +126,7 @@ def get_settings(p: Principal = Depends(admin), db: DB = Depends(get_db)):
 def put_settings(body: dict, request: Request, p: Principal = Depends(admin), db: DB = Depends(get_db)):
     before = appsettings.all_settings(db)
     if body.get("require_2fa") is False and before.get("require_2fa"):
-        # weakening security requires a fresh re-auth
-        from ..deps import require_reauth
-        require_reauth(p)
+        require_reauth(p)  # weakening security requires a fresh re-auth
     try:
         appsettings.set_many(db, body)
     except ValueError as e:

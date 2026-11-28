@@ -33,6 +33,30 @@ def _ip_rate_limit(ip: str) -> None:
         raise HTTPException(429, "too_many_attempts")
 
 
+def _check_locked(db: DB, u: m.User, ip: str) -> None:
+    if u.locked_until and u.locked_until > now():
+        audit(db, None, "login_locked", u.email, ip)
+        db.commit()
+        raise HTTPException(423, "account_locked")
+
+
+def _failed_attempt(db: DB, u: m.User) -> None:
+    """A wrong password or 2FA code counts towards the account lockout (2FA codes were limited only per IP, so
+    with the password known they could be guessed from many addresses). Caller commits."""
+    u.failed_logins += 1
+    if u.failed_logins >= appsettings.get(db, "lockout_attempts"):
+        u.locked_until = now() + timedelta(minutes=appsettings.get(db, "lockout_minutes"))
+        u.failed_logins = 0
+
+
+def _totp_ok(u: m.User, code: str) -> bool:
+    """A valid 2FA code that has not been used yet: a code seen once (it stays valid for up to 90 s) is refused."""
+    code = (code or "").replace(" ", "")
+    if not verify_totp(u.totp_secret, code):
+        return False
+    return bool(redis().set(f"totp:used:{u.id}:{code}", 1, nx=True, ex=120))
+
+
 class LoginIn(BaseModel):
     email: str
     password: str
@@ -43,20 +67,16 @@ def login(body: LoginIn, request: Request, response: Response, db: DB = Depends(
     ip = client_ip(request)
     _ip_rate_limit(ip)
     u = db.query(m.User).filter(m.User.email == body.email.strip().lower()).one_or_none()
-    if u and u.locked_until and u.locked_until > now():
-        audit(db, None, "login_locked", u.email, ip)
-        db.commit()
-        raise HTTPException(423, "account_locked")
+    if u is not None:
+        _check_locked(db, u, ip)
     if u is None or not u.is_active or not verify_password(u.password_hash, body.password):
         if u is not None:
-            u.failed_logins += 1
-            if u.failed_logins >= appsettings.get(db, "lockout_attempts"):
-                u.locked_until = now() + timedelta(minutes=appsettings.get(db, "lockout_minutes"))
-                u.failed_logins = 0
+            _failed_attempt(db, u)
         audit(db, None, "login_failed", body.email[:200], ip)
         db.commit()
         raise HTTPException(401, "invalid_credentials")
-    u.failed_logins = 0
+    # the failure count is reset only once the whole login (2FA too) succeeds: else logging in again between two
+    # wrong 2FA codes would reset it
     token = create_session(db, u, ip, request.headers.get("user-agent", ""), settings().session_hours)
     db.commit()
     response.set_cookie(COOKIE, token, httponly=True, secure=settings().cookie_secure, samesite="strict",
@@ -74,6 +94,7 @@ def login(body: LoginIn, request: Request, response: Response, db: DB = Depends(
 
 def _finish_login(db: DB, s: m.Session, ip: str) -> None:
     s.user.last_login_at = now()
+    s.user.failed_logins = 0
     audit(db, Principal(user=s.user), "login", s.user.email, ip)
     db.commit()
 
@@ -88,9 +109,11 @@ def totp_verify(body: CodeIn, request: Request, s: m.Session = Depends(session_p
     _check_csrf(request)
     _ip_rate_limit(client_ip(request))
     u = s.user
-    ok = (body.code and verify_totp(u.totp_secret, body.code)) or \
+    _check_locked(db, u, client_ip(request))
+    ok = (body.code and _totp_ok(u, body.code)) or \
          (body.recovery_code and use_recovery_code(u, body.recovery_code))
     if not ok or not u.totp_enabled:
+        _failed_attempt(db, u)
         audit(db, Principal(user=u), "totp_failed", u.email, client_ip(request))
         db.commit()
         raise HTTPException(401, "invalid_code")
@@ -120,7 +143,7 @@ def totp_enable(body: CodeIn, request: Request, s: m.Session = Depends(session_p
     u = s.user
     if u.totp_enabled and not _recent_reauth(s):
         raise HTTPException(403, "reauth_required")
-    if not verify_totp(u.totp_secret, body.code):
+    if not _totp_ok(u, body.code):
         raise HTTPException(400, "invalid_code")
     codes, hashes = new_recovery_codes()
     u.totp_enabled = True
@@ -175,10 +198,16 @@ def reauth(body: ReauthIn, request: Request, p: Principal = Depends(ui_user), db
         raise HTTPException(403, "session_required")
     _ip_rate_limit(client_ip(request))
     u = p.user
+    _check_locked(db, u, client_ip(request))
     if not verify_password(u.password_hash, body.password):
+        _failed_attempt(db, u)
+        db.commit()
         raise HTTPException(401, "invalid_credentials")
-    if u.totp_enabled and not verify_totp(u.totp_secret, body.code):
+    if u.totp_enabled and not _totp_ok(u, body.code):
+        _failed_attempt(db, u)
+        db.commit()
         raise HTTPException(401, "invalid_code")
+    u.failed_logins = 0
     p.session.reauth_at = now()
     db.commit()
     return {"ok": True}
