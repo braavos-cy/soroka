@@ -95,6 +95,22 @@ export function folderPath(folders: Folder[], id: number | null | undefined): st
   return parts.join(' / ')
 }
 
+/** Every folder's path ("A / B / C") by id, built in one pass (for lists that show a path on every row). */
+export function folderPaths(folders: Folder[]): Map<number, string> {
+  const byId = new Map(folders.map((f) => [f.id, f]))
+  const out = new Map<number, string>()
+  const path = (f: Folder, depth: number): string => {
+    const known = out.get(f.id)
+    if (known != null) return known
+    const parent = f.parent_id != null && depth < 50 ? byId.get(f.parent_id) : undefined
+    const p = parent ? `${path(parent, depth + 1)} / ${f.name}` : f.name
+    out.set(f.id, p)
+    return p
+  }
+  folders.forEach((f) => path(f, 0))
+  return out
+}
+
 /** Folders in tree order (depth-first, sorted by name) with their depth. */
 export function folderTree(folders: Folder[]): (Folder & { depth: number })[] {
   const kids = new Map<number | null, Folder[]>()

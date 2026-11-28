@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, DocSummary, downloadFile } from '../api'
 import { plural, useT } from '../i18n'
-import { folderPath, useStore } from '../store'
+import { folderPath, folderPaths, useStore } from '../store'
 import { DND, DND_DOCS } from '../components/Sidebar'
 import { setMultiDragImage } from '../components/dragGhost'
 import UploadModal, { checkItems, dragVerdict, itemsFromDrop, skippedMessage, toUploads } from '../components/Upload'
@@ -573,6 +573,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
     click: (d) => actsNow.current.click(d), toggle: (id) => actsNow.current.toggle(id),
     dragStart: (e, d) => actsNow.current.dragStart(e, d), rescue: (id) => actsNow.current.rescue(id), restore: (id) => actsNow.current.restore(id),
   }), [])
+  const paths = useMemo(() => folderPaths(folders), [folders]) // the Folder column: one map, not one per row
   const card = (d: DocSummary) => <DocCard key={d.id} d={d} selected={sel.has(d.id)} view={view} acts={acts} />
   return (
     <div className={sel.size + upSel.size > 0 ? 'has-selection' : undefined} {...fileDrop}>
@@ -707,7 +708,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
           <tbody>
             {upVisible.map((u) => <UploadRow key={u.id} {...upProps(u)} />)}
             {docsShown.map((d) => (
-              <DocRow key={d.id} d={d} selected={sel.has(d.id)} view={view} folder={folderPath(folders, d.folder_id)} acts={acts} />
+              <DocRow key={d.id} d={d} selected={sel.has(d.id)} view={view} folder={paths.get(d.folder_id) || ''} acts={acts} />
             ))}
           </tbody>
         </table>
