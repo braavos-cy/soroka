@@ -736,10 +736,11 @@ def finalize_document(document_id: int) -> None:
         errors = [p for p in pages if p.status == "error"]
 
         forced = _forced(doc)
-        accept = [("non_document" if _marked_non_document(db, p) else
+        manual = {p.id: _manual_acceptance(db, p) for p in pages}  # one recipe read per page
+        accept = [("non_document" if manual[p.id] == "non_document" else
                    ((p.stages or {}).get("acceptance", {}).get("info", {}) or {}).get("value")) for p in pages
                   if p.kind == "image"]
-        manual_doc = any(_manual_acceptance(db, p) == "document" for p in pages)
+        manual_doc = "document" in manual.values()
         all_image = pages and all(p.kind == "image" for p in pages)
         if all_image and not forced and not manual_doc and accept and all(a == "non_document" for a in accept):
             _reject(db, doc, "classified_non_document")

@@ -127,8 +127,9 @@ def current(request: Request, db: DB = Depends(get_db)) -> Principal:
         t = db.query(m.ApiToken).filter_by(token_hash=sha256(raw)).one_or_none()
         if t is None or t.revoked_at is not None or not t.user.is_active:
             raise HTTPException(401, "bad_token")
-        t.last_used_at = now()
-        db.commit()
+        if t.last_used_at is None or now() - t.last_used_at > timedelta(minutes=1):  # like sessions: not every call
+            t.last_used_at = now()
+            db.commit()
         return Principal(user=t.user, token=t)
     s = _session_from_cookie(request, db)
     if s is None:
