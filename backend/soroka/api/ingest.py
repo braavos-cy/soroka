@@ -17,6 +17,7 @@ from . import uploads
 router = APIRouter(prefix="/api", tags=["ingest"])
 
 META_FIELDS = set(IngestMeta.__dataclass_fields__)
+META_DEFAULTS = {k: getattr(IngestMeta(), k) for k in META_FIELDS}
 
 
 @router.post("/ingest")
@@ -26,14 +27,7 @@ async def ingest_files(request: Request, files: list[UploadFile] | None = File(N
     """Upload one or more files with metadata. Used by the UI, the browser extension and the bots.
     `meta` is a JSON object; see IngestMeta for fields. `upload_ids` (JSON list) names finished resumable upload
     sessions (/api/uploads) to ingest instead of, or in addition to, attached files."""
-    try:
-        raw = json.loads(meta or "{}")
-    except json.JSONDecodeError:
-        raise HTTPException(400, "bad_meta")
-    raw = {k: v for k, v in raw.items() if k in META_FIELDS}
-    if raw.get("sent_at"):
-        raw["sent_at"] = datetime.fromisoformat(str(raw["sent_at"]).replace("Z", "+00:00"))
-    md = IngestMeta(**raw)
+    md = _parse_meta(meta)
     if not p.connector:
         # users may not impersonate bot sources; extension uses platform=email
         if md.platform not in ("upload", "email", "import"):
@@ -44,14 +38,55 @@ async def ingest_files(request: Request, files: list[UploadFile] | None = File(N
         if md.priority not in ("high", "low"):
             md.priority = "high"
     try:
-        ids = [str(x) for x in json.loads(upload_ids or "[]")]
-    except (json.JSONDecodeError, TypeError):
+        ids = json.loads(upload_ids or "[]")
+    except json.JSONDecodeError:
         raise HTTPException(400, "bad_upload_ids")
+    if not isinstance(ids, list):
+        raise HTTPException(400, "bad_upload_ids")
+    ids = [str(x) for x in ids]
     in_files = [InFile(f.filename or "file", await f.read()) for f in (files or [])]
     # reading the uploaded files, hashing and storing them and the database work block: in a thread, so the API
     # keeps answering everyone else meanwhile (in the event loop a 100 MB upload froze every page for seconds,
     # far longer when the workers keep the disk busy)
     return await run_in_threadpool(_ingest_sync, request, p, db, md, ids, in_files)
+
+
+def _parse_meta(meta: str) -> IngestMeta:
+    """`meta` JSON -> IngestMeta, every field checked against its type (a wrong one used to fail deep inside the
+    ingest with a database error). Unknown fields are ignored."""
+    try:
+        raw = json.loads(meta or "{}")
+    except json.JSONDecodeError:
+        raise HTTPException(400, "bad_meta")
+    if not isinstance(raw, dict):
+        raise HTTPException(400, "bad_meta")
+    out = {}
+    for k, v in raw.items():
+        if k not in META_FIELDS or v is None:
+            continue
+        default = META_DEFAULTS[k]
+        try:
+            if k == "sent_at":
+                v = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+            elif k == "folder_id":
+                v = int(v)
+            elif k == "tag_ids":
+                v = [int(x) for x in v]
+            elif k == "context":
+                v = [x for x in v if isinstance(x, dict)]
+            elif k in ("location", "forward_info", "reply_to", "extra"):
+                if not isinstance(v, dict):
+                    raise TypeError(k)
+            elif isinstance(default, bool):
+                v = bool(v)
+            elif isinstance(default, str):
+                if isinstance(v, (dict, list)):
+                    raise TypeError(k)
+                v = str(v)
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"bad_meta:{k}")
+        out[k] = v
+    return IngestMeta(**out)
 
 
 def _ingest_sync(request: Request, p: Principal, db: DB, md: IngestMeta, ids: list[str],

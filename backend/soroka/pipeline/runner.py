@@ -194,6 +194,8 @@ def process_page(db, page: m.Page, from_stage: str = "quality", forced: bool = F
         db.rollback()
         log.exception("page %s failed", page.id)
         page = db.get(m.Page, page.id)
+        if page is None:  # deleted meanwhile (its document was purged)
+            return
         page.status, page.error, page.tier = "error", f"{e}\n{traceback.format_exc()[-1500:]}", "low"
         db.commit()
 
@@ -923,7 +925,7 @@ def process_document(document_id: int) -> None:
                 db.commit()
                 return
             todo = [p for p in (db.get(m.Page, pid) for pid in v.page_ids)
-                    if p.status != "ready" or p.pipeline_version != settings().pipeline_version]
+                    if p is not None and p.status != "ready" or p.pipeline_version != settings().pipeline_version]
             # one job per page: every worker (one per core) takes pages, so a long document uses all CPUs;
             # the last page job to finish finalizes the document (finalize_document waits for queued pages)
             for p in todo:

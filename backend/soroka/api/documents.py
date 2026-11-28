@@ -64,7 +64,10 @@ def _ids(s: str | None) -> list[int]:
 
 
 def _date(s: str | None) -> datetime | None:
-    return datetime.fromisoformat(s) if s else None
+    try:
+        return datetime.fromisoformat(s) if s else None
+    except ValueError:
+        raise HTTPException(400, "bad_date")
 
 
 def thumb_version(pg: m.Page | None) -> str | None:
@@ -117,7 +120,7 @@ def list_documents(
         review: str = "", sender: str = "", chat: str = "",
         received_from: str | None = None, received_to: str | None = None,
         date_from: str | None = None, date_to: str | None = None,
-        view: str = "active", sort: str = "received_desc", offset: int = 0, limit: int = Query(50, le=1000),
+        view: str = "active", sort: str = "received_desc", offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=1000),
         p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     qry = db.query(m.Document)
     if view == "trash":
@@ -239,7 +242,7 @@ def _sender_match(s: str):
 
 
 @router.get("/documents/suggest")
-def suggest(field: str, q: str = "", limit: int = Query(20, le=100), p: Principal = Depends(ui_user),
+def suggest(field: str, q: str = "", limit: int = Query(20, ge=1, le=100), p: Principal = Depends(ui_user),
             db: DB = Depends(get_db)):
     """Values offered by the Sender and Chat filters while typing: those present on (non-trashed, non-rejected)
     documents that contain the typed text, most used first, with how many documents each has."""
@@ -856,7 +859,7 @@ def review_page(page_id: int, body: ReviewIn, p: Principal = Depends(ui_user), d
 
 
 @router.get("/review")
-def review_queue(include_medium: bool = False, limit: int = 100, p: Principal = Depends(ui_user),
+def review_queue(include_medium: bool = False, limit: int = Query(100, ge=1, le=1000), p: Principal = Depends(ui_user),
                  db: DB = Depends(get_db)):
     tiers = ["low", "medium"] if include_medium else ["low"]
     rows = db.execute(text("""

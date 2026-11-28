@@ -59,7 +59,10 @@ def set_many(db: DB, values: dict[str, Any]) -> None:
         if k not in DEFAULTS:
             continue
         typ = type(DEFAULTS[k])
-        v = typ(v) if typ is not bool else bool(v)
+        try:
+            v = typ(v) if typ is not bool else bool(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"bad_setting:{k}")
         if k in LIMITS:
             lo, hi = LIMITS[k]
             v = max(lo, min(hi, v))

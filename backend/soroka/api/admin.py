@@ -124,7 +124,10 @@ def put_settings(body: dict, request: Request, p: Principal = Depends(admin), db
         # weakening security requires a fresh re-auth
         from ..deps import require_reauth
         require_reauth(p)
-    appsettings.set_many(db, body)
+    try:
+        appsettings.set_many(db, body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     after = appsettings.all_settings(db)
     audit(db, p, "settings_changed", "", client_ip(request),
           changes={k: [before.get(k), v] for k, v in after.items() if before.get(k) != v})
@@ -270,15 +273,18 @@ def register_chat(body: ChatIn, request: Request, p: Principal = Depends(admin),
     if r is None:
         r = m.RegisteredChat(platform=body.platform, chat_id=body.chat_id)
         db.add(r)
-    _apply_chat(r, body)
+    _apply_chat(db, r, body)
     audit(db, p, "chat_registered", body.chat_id, client_ip(request), platform=body.platform, name=body.chat_name)
     db.commit()
     return {"id": r.id}
 
 
-def _apply_chat(r: m.RegisteredChat, body: ChatIn) -> None:
+def _apply_chat(db: DB, r: m.RegisteredChat, body: ChatIn) -> None:
+    if body.folder_id is not None and db.get(m.Folder, body.folder_id) is None:
+        raise HTTPException(404, "folder_not_found")
+    known = {t for (t,) in db.query(m.Tag.id).filter(m.Tag.id.in_(body.tag_ids or [-1])).all()}
     r.chat_name = body.chat_name[:300] or r.chat_name
-    r.folder_id, r.tag_ids = body.folder_id, body.tag_ids
+    r.folder_id, r.tag_ids = body.folder_id, [t for t in dict.fromkeys(body.tag_ids) if t in known]
     r.ctx_before, r.ctx_after = max(0, min(50, body.ctx_before)), max(0, min(50, body.ctx_after))
     r.ctx_minutes = max(0, min(120, body.ctx_minutes))
     r.mode = body.mode if body.mode in ("auto", "override") else "auto"
@@ -290,7 +296,7 @@ def update_chat(cid: int, body: ChatIn, request: Request, p: Principal = Depends
     r = db.get(m.RegisteredChat, cid)
     if r is None:
         raise HTTPException(404)
-    _apply_chat(r, body)
+    _apply_chat(db, r, body)
     audit(db, p, "chat_updated", r.chat_id, client_ip(request))
     db.commit()
     return {"ok": True}

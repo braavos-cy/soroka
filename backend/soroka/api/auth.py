@@ -171,6 +171,8 @@ class ReauthIn(BaseModel):
 
 @router.post("/reauth")
 def reauth(body: ReauthIn, request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
+    if p.session is None:
+        raise HTTPException(403, "session_required")
     _ip_rate_limit(client_ip(request))
     u = p.user
     if not verify_password(u.password_hash, body.password):
@@ -215,6 +217,8 @@ class PasswordIn(BaseModel):
 
 @router.post("/password")
 def change_password(body: PasswordIn, request: Request, p: Principal = Depends(current), db: DB = Depends(get_db)):
+    if p.session is None:  # API tokens cannot change the password (and there is no session to keep)
+        raise HTTPException(403, "session_required")
     if not verify_password(p.user.password_hash, body.current_password):
         raise HTTPException(401, "invalid_credentials")
     if err := check_password_policy(body.new_password, p.user.email, body.current_password):
@@ -262,7 +266,7 @@ def sessions(p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
 
 @router.delete("/sessions/{sid}")
 def revoke_session(sid: str, request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
-    n = db.query(m.Session).filter(m.Session.user_id == p.user.id, m.Session.id.startswith(sid)).delete(
+    n = db.query(m.Session).filter(m.Session.user_id == p.user.id, m.Session.id.startswith(sid, autoescape=True)).delete(
         synchronize_session=False)
     audit(db, p, "session_revoked", sid, client_ip(request))
     db.commit()
