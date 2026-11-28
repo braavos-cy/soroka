@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session as DB
 
 from .. import appsettings
 from .. import models as m
-from ..db import get_db, now
+from ..db import contains_pattern, get_db, now
 from ..deps import Principal, admin, admin_reauth, audit, client_ip, require_reauth
 from ..jobs import queue_lengths
 from ..security import check_password_policy, hash_password
@@ -143,7 +143,7 @@ def audit_log(offset: int = 0, limit: int = 50, q: str = "", p: Principal = Depe
     """One page of the log, newest first. `q` matches any field: user, action, target, details, IP, date."""
     query = db.query(m.AuditLog, m.User.email).outerjoin(m.User, m.User.id == m.AuditLog.user_id)
     for word in q.split()[:8]:  # every word must appear somewhere in the row
-        like = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        like = contains_pattern(word)
         query = query.filter(or_(*[c.ilike(like, escape="\\") for c in (
             m.AuditLog.action, m.AuditLog.target, m.AuditLog.ip, m.User.email,
             cast(m.AuditLog.details, Text), cast(m.AuditLog.at, Text))]))

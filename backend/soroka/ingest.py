@@ -91,11 +91,10 @@ def _resolve_destination(db: DB, meta: IngestMeta) -> tuple[int | None, list[int
         # private chats too: a person's chat with the bot counts only once activated with the secret word
         if reg is None:
             raise IngestRejected("chat_not_registered")
-        if reg is not None:
-            if reg.mode == "override" and not meta.forced:
-                raise IngestRejected("override_only_chat")
-            folder_id = reg.folder_id or folder_id
-            tag_ids = list(reg.tag_ids or []) + tag_ids
+        if reg.mode == "override" and not meta.forced:
+            raise IngestRejected("override_only_chat")
+        folder_id = reg.folder_id or folder_id
+        tag_ids = list(reg.tag_ids or []) + tag_ids
     if folder_id is not None and db.get(m.Folder, folder_id) is None:
         folder_id = None  # no folder
     valid_tags = {t for (t,) in db.query(m.Tag.id).filter(m.Tag.id.in_(tag_ids or [-1])).all()}

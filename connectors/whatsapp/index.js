@@ -17,7 +17,7 @@ const PLATFORM = 'whatsapp'
 const log = pino({ level: process.env.LOG_LEVEL || 'info' })
 const blog = pino({ level: 'warn' })
 
-const MEDIA_TYPES = new Set(['imageMessage', 'documentMessage', 'documentWithCaptionMessage'])
+const MEDIA_TYPES = new Set(['imageMessage', 'documentMessage']) // after unwrap(): captioned documents are documentMessage
 const BUFFER_MAX = 60
 
 let sock = null

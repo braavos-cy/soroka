@@ -182,7 +182,7 @@ def page_outline(img: np.ndarray, rotations: tuple | None = None) -> tuple[list 
     masks = list(found.values())
     info = {"rotations": per_rot, "runs": len(per_rot), "agreed": agreed}
     if not masks:
-        return None, {"reason": per_rot[str(next(iter(per_rot)))]["reason"], **info}
+        return None, {"reason": next(iter(per_rot.values()))["reason"], **info}
     if len(masks) == 1:  # the other turns found no text to start from: nothing against this one
         m = masks[0].astype(np.uint8)
     else:

@@ -48,6 +48,17 @@ def normalize(data: dict | None) -> dict:
     return out
 
 
+def add_version(db, page, data: dict, created_by: int | None = None, note: str = ""):
+    """Store `data` as the page's next recipe version and make it the current one (flushed, not committed)."""
+    from .. import models as m  # here: the rest of this module is plain data, used without a database too
+    last = db.query(m.Recipe.version).filter_by(page_id=page.id).order_by(m.Recipe.version.desc()).first()
+    r = m.Recipe(page_id=page.id, version=last[0] + 1 if last else 1, data=data, created_by=created_by, note=note)
+    db.add(r)
+    db.flush()
+    page.current_recipe_id = r.id
+    return r
+
+
 def stage_index(stage: str) -> int:
     return STAGES.index(stage) if stage in STAGES else 0
 

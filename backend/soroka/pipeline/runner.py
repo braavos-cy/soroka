@@ -25,13 +25,14 @@ from .. import models as m
 from .. import reactions
 from ..config import settings
 from ..db import SessionLocal, now
+from ..formats import sniff
 from ..jobs import enqueue_document, enqueue_page
 from ..search import index_document
 from ..storage import storage
 from . import cv as C
 from . import ocr as O
 from . import pagemodel as PM
-from .recipe import STAGES, normalize, stage_index
+from .recipe import STAGES, add_version, normalize, stage_index
 from .sources import (decode_images, decode_text, encode_image, office_to_pdf, pdf_page_images, pdf_page_kinds,
                       pdf_page_words, render_pdf_page, render_pdf_scan)
 
@@ -92,7 +93,6 @@ def split_document(db, doc: m.Document) -> list[int]:
     for fid in doc.source_file_ids:
         fo = db.get(m.FileOriginal, fid)
         data = storage().get(fo.blob_key)
-        from ..formats import sniff
         kind, _ = sniff(fo.filename, data)
         kinds.add(kind)
         if kind == "image":
@@ -179,11 +179,7 @@ def process_page(db, page: m.Page, from_stage: str = "quality", forced: bool = F
             _process_image_page(db, page, run, forced)
         page.stages = run.stages
         if json.dumps(run.recipe, sort_keys=True) != run.old_recipe:
-            last = db.query(m.Recipe).filter_by(page_id=page.id).order_by(m.Recipe.version.desc()).first()
-            r = m.Recipe(page_id=page.id, version=(last.version + 1) if last else 1, data=run.recipe, note="auto")
-            db.add(r)
-            db.flush()
-            page.current_recipe_id = r.id
+            add_version(db, page, run.recipe, note="auto")
         page.rendered_recipe_id = page.current_recipe_id
         page.tier = worst(s.get("tier") for s in run.stages.values() if s.get("status") != "skipped")
         page.status = "ready"
@@ -831,10 +827,6 @@ def _pages_in_active_docs(db, page_ids: set[int], exclude_docs: list[int]) -> se
         "AND d.status <> 'rejected' AND CAST(e AS int) = ANY(:ids)"),
         {"probes": [f"[{p}]" for p in page_ids], "d": exclude_docs, "ids": list(page_ids)}).all()
     return {r[0] for r in rows}
-
-
-def stop_processing(db, doc: m.Document) -> int:
-    return stop_processing_many(db, [doc])
 
 
 def stop_processing_many(db, docs: list[m.Document]) -> int:

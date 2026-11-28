@@ -1,6 +1,7 @@
 """Stage 0: decode and normalize sources into pages (images, PDF pages, office via LibreOffice)."""
 import io
 import os
+import re
 import subprocess
 import tempfile
 
@@ -239,7 +240,7 @@ def office_to_pdf(data: bytes, filename: str) -> bytes:
             return f.read()
 
 
-_TOKEN = __import__("re").compile(r"\S+")
+_TOKEN = re.compile(r"\S+")
 
 
 def text_layer_garbage(text: str) -> float:

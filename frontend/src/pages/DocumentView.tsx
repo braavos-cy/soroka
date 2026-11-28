@@ -296,12 +296,10 @@ function Marked({ text, q, scroll, at }: { text: string; q: string; scroll?: boo
   })}</span>
 }
 
-/** The document's name, edited in place: as wide as the name (an invisible copy of the text sizes the field; it
- *  grows and shrinks while typing, up to the width of the header). Saved on blur or Enter, Esc puts the old name
- *  back; an emptied name is not saved. No clear button here. */
 /** The name field: a fixed share of the header bar, the name shortened in the middle ("long-na…me-tail.pdf").
  *  While editing, the field opens over the rest of the bar to its right end (the other controls are dimmed),
- *  and goes back to its small size afterwards. */
+ *  and goes back to its small size afterwards. Saved on blur or Enter, Esc puts the old name back; an emptied
+ *  name is not saved. */
 function TitleInput({ title, onSave }: { title: string; onSave: (v: string) => void }) {
   const [v, setV] = useState(title)
   const [width, setWidth] = useState<number | null>(null)

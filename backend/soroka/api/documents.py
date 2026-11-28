@@ -14,10 +14,10 @@ from sqlalchemy.orm import Session as DB
 
 from .. import appsettings
 from .. import models as m
-from ..db import get_db, now
+from ..db import contains_pattern, get_db, now
 from ..deps import Principal, admin, audit, client_ip, ui_user
 from ..jobs import enqueue_document, enqueue_finalize, enqueue_page
-from ..pipeline.recipe import apply_edit, default_recipe, normalize
+from ..pipeline.recipe import add_version, apply_edit, default_recipe, normalize
 from ..search import (HIT_PARTS, build_tsquery, current_page_ids, exact_filters, exact_hit_filter, headlines_by_part,
                       index_document, locate_hits, merge_hits, phrase_match, rank, split_hits)
 from ..storage import storage
@@ -80,9 +80,14 @@ def _date(s: str | None) -> datetime | None:
         raise HTTPException(400, "bad_date")
 
 
+def render_id(key: str | None) -> str | None:
+    """The render id in a rendered file's key (pages/1/thumb-<id>.jpg): a cache key that changes on every render."""
+    return key.rsplit("-", 1)[-1] if key else None
+
+
 def thumb_version(pg: m.Page | None) -> str | None:
-    """Cache key of a page's current thumbnail (changes whenever it is re-rendered); None = no thumbnail yet."""
-    return pg.thumb_key.rsplit("-", 1)[-1] if pg is not None and pg.thumb_key else None
+    """Cache key of a page's current thumbnail; None = no thumbnail yet."""
+    return render_id(pg.thumb_key) if pg is not None else None
 
 
 def doc_summary(d: m.Document, first_page: int | None = None, thumb_v: str | None = None,
@@ -119,7 +124,7 @@ def first_pages(db: DB, docs: list[m.Document]) -> dict[int, tuple[int, str | No
     first = {v.document_id: v.page_ids[0] for v in db.query(m.DocumentVersion).filter(m.DocumentVersion.id.in_(vids)).all()
              if v.page_ids}
     thumbs = dict(db.query(m.Page.id, m.Page.thumb_key).filter(m.Page.id.in_(list(first.values()))).all()) if first else {}
-    return {d: (pid, thumbs[pid].rsplit("-", 1)[-1] if thumbs.get(pid) else None) for d, pid in first.items()}
+    return {d: (pid, render_id(thumbs.get(pid))) for d, pid in first.items()}
 
 
 @router.get("/documents")
@@ -182,7 +187,7 @@ def list_documents(
         if sender:
             qry = qry.filter(_sender_match(sender))
         if chat:
-            qry = qry.filter(m.IngestEvent.chat_name.ilike(_like(chat), escape="\\"))
+            qry = qry.filter(m.IngestEvent.chat_name.ilike(contains_pattern(chat), escape="\\"))
     if received_from:
         qry = qry.filter(m.Document.received_at >= _date(received_from))
     if received_to:
@@ -239,14 +244,8 @@ def list_documents(
     return {"total": total, "terms": terms, "items": items}
 
 
-def _like(s: str) -> str:
-    """Contains-pattern for ILIKE: the typed text matches anywhere ("ant" finds "Antoniy" and "Anton");
-    % and _ are taken literally."""
-    return "%" + s.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-
-
 def _sender_match(s: str):
-    like = _like(s)
+    like = contains_pattern(s)
     return or_(*[c.ilike(like, escape="\\") for c in (m.IngestEvent.sender_name, m.IngestEvent.sender_phone,
                                                       m.IngestEvent.sender_email, m.IngestEvent.sender_username)])
 
@@ -262,7 +261,7 @@ def suggest(field: str, q: str = "", limit: int = Query(20, ge=1, le=100), p: Pr
     if field == "chat":
         qry = db.query(m.IngestEvent.chat_name, n).join(m.Document, alive).filter(m.IngestEvent.chat_name != "")
         if q.strip():
-            qry = qry.filter(m.IngestEvent.chat_name.ilike(_like(q), escape="\\"))
+            qry = qry.filter(m.IngestEvent.chat_name.ilike(contains_pattern(q), escape="\\"))
         rows = qry.group_by(m.IngestEvent.chat_name).order_by(n.desc(), m.IngestEvent.chat_name).limit(limit).all()
         return [{"value": name, "label": name, "count": c} for name, c in rows]
     if field == "sender":
@@ -455,22 +454,18 @@ def rescue(doc_id: int, request: Request, p: Principal = Depends(ui_user), db: D
     db.query(m.RejectedItem).filter_by(document_id=d.id).delete()
     if d.ingest_event:
         d.ingest_event.forced, d.ingest_event.force_reason = True, "rescue"
-    for pid in current_page_ids(db, d):
-        pg = db.get(m.Page, pid)
-        rec = db.get(m.Recipe, pg.current_recipe_id)
-        auto = (pg.stages or {}).get("acceptance", {}).get("auto")
-        db.add(m.CorrectionLog(page_id=pid, document_id=d.id, stage="acceptance", auto_choice=auto,
-                               user_choice="document", scores=(pg.stages or {}).get("acceptance", {}).get("info", {}),
-                               user_id=p.user_id))
-        new = apply_edit(rec.data, "acceptance", {"value": "document"})
-        _new_recipe(db, pg, new, p.user_id, "rescue")
-    d.status = "processing"
-    # finished pages re-run from acceptance (now forced); pages stopped mid-way start from the beginning
     start = {}
     for pid in current_page_ids(db, d):
         pg = db.get(m.Page, pid)
+        rec = db.get(m.Recipe, pg.current_recipe_id)
+        acc = (pg.stages or {}).get("acceptance", {})
+        db.add(m.CorrectionLog(page_id=pid, document_id=d.id, stage="acceptance", auto_choice=acc.get("auto"),
+                               user_choice="document", scores=acc.get("info", {}), user_id=p.user_id))
+        add_version(db, pg, apply_edit(rec.data, "acceptance", {"value": "document"}), p.user_id, "rescue")
+        # finished pages re-run from acceptance (now forced); pages stopped mid-way start from the beginning
         start[pid] = "acceptance" if pg.status == "ready" else "quality"
         pg.status = "queued"  # finalize waits for all of them
+    d.status = "processing"
     audit(db, p, "document_rescued", d.id, client_ip(request))
     db.commit()
     for pid, stage in start.items():
@@ -761,7 +756,7 @@ def get_page(page_id: int, p: Principal = Depends(ui_user), db: DB = Depends(get
                      "created_at": v.created_at, "current": rec is not None and v.id == rec.id} for v in versions],
         "stages_detail": pg.stages or {}, "text": pg.text,
         "has_image": bool(pg.render_key), "has_page_pdf": bool(pg.pdf_key),
-        "render_url": f"/api/pages/{pg.id}/image?variant=render&v={(pg.render_key or '').split('-')[-1]}",
+        "render_url": f"/api/pages/{pg.id}/image?variant=render&v={render_id(pg.render_key) or ''}",
         "original_url": f"/api/pages/{pg.id}/image?variant=original" if pg.original_key else None,
         "flatten_source_url": (f"/api/pages/{pg.id}/flatten-source?v={rec.version if rec else 0}"
                                if pg.kind == "image" and pg.original_key else None),
@@ -775,15 +770,6 @@ def page_structure(page_id: int, p: Principal = Depends(ui_user), db: DB = Depen
     if not pg.words_key:
         raise HTTPException(404, "not_ready")
     return Response(storage().get(pg.words_key), media_type="application/json")
-
-
-def _new_recipe(db: DB, pg: m.Page, data: dict, user_id: int | None, note: str) -> m.Recipe:
-    last = db.query(m.Recipe).filter_by(page_id=pg.id).order_by(m.Recipe.version.desc()).first()
-    r = m.Recipe(page_id=pg.id, version=(last.version + 1) if last else 1, data=data, created_by=user_id, note=note)
-    db.add(r)
-    db.flush()
-    pg.current_recipe_id = r.id
-    return r
 
 
 def _docs_with_page(db: DB, page_id: int) -> list[m.Document]:
@@ -814,7 +800,7 @@ def edit_page(page_id: int, body: EditIn, request: Request, p: Principal = Depen
                            scores={"tier": st.get("tier"), "method": st.get("method"),
                                    "info": {k: v for k, v in (st.get("info") or {}).items() if k != "candidates"}},
                            user_id=p.user_id))
-    _new_recipe(db, pg, new, p.user_id, f"{'reset' if body.reset else 'edit'}:{body.stage}")
+    add_version(db, pg, new, p.user_id, f"{'reset' if body.reset else 'edit'}:{body.stage}")
     unfinished = pg.status != "ready"  # stopped / excluded / never processed: run from the first stage
     pg.reviewed = True
     warnings = []
@@ -874,7 +860,7 @@ def goto_recipe(page_id: int, body: GotoIn, p: Principal = Depends(ui_user), db:
 def reset_page(page_id: int, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     """Reset to automatic: new recipe version with every stage automatic."""
     pg = _get_page(db, page_id)
-    _new_recipe(db, pg, default_recipe(), p.user_id, "reset_all")
+    add_version(db, pg, default_recipe(), p.user_id, "reset_all")
     pg.status = "queued"
     db.commit()
     enqueue_page(pg.id, "quality", "default")

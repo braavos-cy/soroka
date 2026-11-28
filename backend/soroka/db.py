@@ -18,6 +18,11 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def contains_pattern(s: str) -> str:
+    """ILIKE pattern (use with escape="\\") for "contains the text": "ant" finds "Antoniy"; % and _ are literal."""
+    return "%" + s.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
 def get_db() -> Iterator[Session]:
     db = SessionLocal()
     try:
