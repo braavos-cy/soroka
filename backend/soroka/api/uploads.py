@@ -2,7 +2,9 @@
 (ask how much arrived, continue from there) or cancel (delete the session), then hands the finished session ids
 to /api/ingest instead of attaching the files. Sessions live under DATA_DIR/uploads; the scheduler removes
 abandoned ones (see cleanup_stale)."""
+import fcntl
 import json
+import os
 import re
 import secrets
 import time
@@ -87,21 +89,28 @@ async def put_chunk(upload_id: str, offset: int, request: Request, p: Principal 
     """Append a chunk at `offset`. A chunk for the wrong offset (e.g. a retry after a dropped connection)
     is refused with 409 and the current size, so the client continues from there."""
     meta, part = _load(upload_id, p)
-    data = await request.body()
-    if len(data) > MAX_CHUNK:
-        raise HTTPException(413, "chunk_too_large")
-    have = _received(part)
-    if offset != have:
-        raise HTTPException(409, {"code": "offset_mismatch", "received": have})
-    if have + len(data) > meta["size"]:
-        raise HTTPException(400, "more_than_announced")
-    await run_in_threadpool(_append, part, data)  # disk write off the event loop (workers keep the disk busy)
-    return {"received": have + len(data), "size": meta["size"]}
+    data = bytearray()
+    async for piece in request.stream():  # read up to the limit, not a body of any size into memory first
+        data += piece
+        if len(data) > MAX_CHUNK:
+            raise HTTPException(413, "chunk_too_large")
+    # disk write off the event loop (workers keep the disk busy)
+    received = await run_in_threadpool(_append, part, offset, bytes(data), meta["size"])
+    return {"received": received, "size": meta["size"]}
 
 
-def _append(part: Path, data: bytes) -> None:
+def _append(part: Path, offset: int, data: bytes, size: int) -> int:
+    """Offset check and write under a lock on the file: a retry arriving while the first attempt is still being
+    written appended the same bytes twice (the upload then never completed)."""
     with open(part, "ab") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)  # released when the file is closed
+        have = os.fstat(f.fileno()).st_size
+        if offset != have:
+            raise HTTPException(409, {"code": "offset_mismatch", "received": have})
+        if have + len(data) > size:
+            raise HTTPException(400, "more_than_announced")
         f.write(data)
+        return have + len(data)
 
 
 @router.delete("/{upload_id}")

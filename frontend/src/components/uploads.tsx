@@ -136,7 +136,19 @@ export function UploadsProvider({ children }: { children: React.ReactNode }) {
           // cancelled while the session was being created: cancel() did not know this id yet
           if (!tasks.current.includes(task)) { api(`/api/uploads/${s.id}`, { method: 'DELETE' }).catch(() => {}); throw new Stopped() }
         } else {
-          const s = await api(`/api/uploads/${task.sessions[i]}`)  // resume: how much did the server keep?
+          let s
+          try {
+            s = await api(`/api/uploads/${task.sessions[i]}`)  // resume: how much did the server keep?
+          } catch (e) {
+            // the server no longer has the session (abandoned for 48 h, or dropped by a save that failed): this file
+            // starts again in a new one (resuming kept asking for the lost session and failed every time)
+            if (!(e instanceof ApiError && e.status === 404)) throw e
+            check()
+            task.sessions[i] = null
+            task.done[i] = 0
+            i--
+            continue
+          }
           check()
           task.done[i] = s.received
           task.sent = task.done.reduce((a, b) => a + b, 0); render()
