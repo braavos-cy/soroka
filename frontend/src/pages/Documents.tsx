@@ -5,7 +5,7 @@ import { plural, useT } from '../i18n'
 import { folderPath, folderPaths, useStore } from '../store'
 import { DND, DND_DOCS } from '../components/Sidebar'
 import { setMultiDragImage } from '../components/dragGhost'
-import UploadModal, { checkItems, dragVerdict, itemsFromDrop, skippedMessage, toUploads } from '../components/Upload'
+import UploadModal, { checkItems, dragVerdict, Item, itemsFromDrop, skippedMessage, toUploads } from '../components/Upload'
 import { fmtMB, UpTask, useUploads } from '../components/uploads'
 import { DateRangeFilter, FileName, FolderMenu, fmtDate, PageThumb, Snippet, TagAdder, TagChips, TierBadge } from '../components/Pickers'
 import { Combo, Select, useDialog } from '../components/ui'
@@ -148,149 +148,24 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const [params, setParams] = useSearchParams()
   const nav = useNavigate()
   const loc = useLocation()
-  const [items, setItems] = useState<DocSummary[]>([])
-  const [total, setTotal] = useState(0)
-  const [loading, setLoading] = useState(false)
+  const area = useRef<HTMLDivElement>(null)
   const [sel, setSel] = useState<Set<number>>(new Set())
   const [upSel, setUpSel] = useState<Set<string>>(new Set())
   const uploads = useUploads()
   const [upload, setUpload] = useState(false)
   const [showFilters, setShowFilters] = useState(false)
-  // the File type filter offers every file type there is among the documents. Fetched once when the page loads, so
-  // the panel opens with its final width (the select is as wide as its longest option: filled in only after opening,
-  // it widened and the bar jumped)
-  const [fileTypes, setFileTypes] = useState<{ value: string; label: string; count: number }[]>([])
-  const getFileTypes = useCallback(() =>
-    api<typeof fileTypes>('/api/documents/suggest?field=file_type&limit=100').then(setFileTypes).catch(() => {}), [])
-  useEffect(() => { getFileTypes() }, [getFileTypes])
-  // and again when the filters open and whenever documents change (trashed, deleted, arrived), so the counts stay
-  // true while the panel is open
-  useEffect(() => {
-    if (!showFilters) return
-    getFileTypes()
-    window.addEventListener('soroka:reload', getFileTypes)
-    return () => window.removeEventListener('soroka:reload', getFileTypes)
-  }, [showFilters, total, getFileTypes])
   const [layout, setLayout] = useState<'grid' | 'list'>(() => { try { return (localStorage.getItem('layout') as any) || 'grid' } catch { return 'grid' } })
 
   // the list's query, without paging
-  const query = useCallback(() => {
-    const p = new URLSearchParams({ view })
-    const g = (k: string) => params.get(k) || ''
-    if (g('q')) p.set('q', g('q'))
-    if (g('folder') === 'none') p.set('unfiled', 'true')
-    else if (g('folder')) { p.set('folder_id', g('folder')); if (user.include_subfolders) p.set('subfolders', 'true') }
-    if (g('tags')) p.set(g('tag_mode') === 'or' ? 'tags_any' : 'tags_all', g('tags'))
-    if (g('tags_not')) p.set('tags_not', g('tags_not'))
-    for (const k of ['source', 'file_type', 'review', 'status', 'sender', 'chat', 'received_from', 'received_to', 'date_from', 'date_to', 'sort', 'language'])
-      if (g(k)) p.set(k, g(k))
-    return p.toString()
-  }, [params, view, user.include_subfolders])
+  const query = useCallback(() => listQuery(params, view, !!user.include_subfolders), [params, view, user.include_subfolders])
 
-  const itemsRef = useRef(items)
-  itemsRef.current = items
-  const loadSeq = useRef(0) // numbers the requests
-  const appliedSeq = useRef(0) // the newest answer on screen: an older one arriving later must not replace it
-  const curQuery = useRef('') // search-as-you-type: an answer to a query no longer asked is dropped
-  const shown = useRef<string | null>(null) // the text of the answer on screen (offset 0)
-  const shownQuery = useRef<string | null>(null) // the query the documents on screen were listed for
-  // documents whose permanent deletion is under way: gone from the list at once (emptying a large trash takes a while)
-  const gone = useRef<Set<number>>(new Set())
-  /** offset 0: (re)load the first n documents in place of the list; offset > 0: add the next n ("Load more") */
-  const fetchList = useCallback((offset: number, n: number) => {
-    const seq = ++loadSeq.current
-    const q = query()
-    curQuery.current = q
-    setLoading(true)
-    // a new search (other text, or into / out of a search): what is on screen answers another question, so it goes
-    // and "Loading…" shows until the answer comes. Kept, it flashed: the plain list shown as search results, or the
-    // results for "te" (one match) still there while "test" (none) was asked. A refresh of the same query and
-    // changes to the plain list keep the documents on screen until the new answer replaces them.
-    if (offset === 0 && q !== shownQuery.current && (isSearch(q) || isSearch(shownQuery.current))) {
-      shownQuery.current = q
-      shown.current = null
-      setItems([])
-      setTotal(0)
-    }
-    api(`/api/documents?${q}&offset=${offset}&limit=${n}`, { raw: true }).then((res: Response) => res.text()).then((text) => {
-      // an answer to the same query is shown even when newer reloads are on their way: many uploads finishing one
-      // after another each ask for a reload, and dropping all but the last kept every saved upload waiting for the
-      // last one (each list request outlasted the gap to the next save)
-      if (q !== curQuery.current || seq < appliedSeq.current) return
-      appliedSeq.current = seq
-      shownQuery.current = q
-      // same answer as what is on screen (next letter of the same word, background refresh): leave the list alone
-      if (offset === 0) { if (text === shown.current) return; shown.current = text } else shown.current = null
-      const r = JSON.parse(text)
-      // documents being deleted stay hidden until the deletion is done (the server lists them until it commits)
-      const items = r.items.filter((d: DocSummary) => !gone.current.has(d.id))
-      setTotal(Math.max(0, r.total - (r.items.length - items.length)))
-      setItems((cur) => {
-        const next = keepUnchanged(cur, items)
-        if (offset === 0) return next
-        const have = new Set(cur.map((d) => d.id)) // the list may have shifted since: no document twice
-        return [...cur, ...next.filter((d) => !have.has(d.id))]
-      })
-    })
-      .catch((e) => { if (seq === loadSeq.current) toast(e.detail) }).finally(() => { if (seq === loadSeq.current) setLoading(false) })
-  }, [query])
-  // back from a document (or any page opened from here): the list as it was left, with as many documents loaded
-  // ("Load more") and scrolled to the same place; `place` is what was saved for this history entry
-  const place = useRef(listPlaces.get(loc.key))
-  const restoreTop = useRef(place.current?.top)
-  const firstFetch = useRef(fetchList)
-  useEffect(() => {
-    // only for the list as it was opened: a new search or filter starts from the top as before
-    const n = fetchList === firstFetch.current ? place.current?.n : undefined
-    fetchList(0, Math.max(PAGE, n || 0))
-  }, [fetchList])
-  useLayoutEffect(() => {
-    const scroller = area.current?.closest('.content')
-    if (restoreTop.current == null || !items.length || !scroller) return
-    scroller.scrollTop = restoreTop.current
-    restoreTop.current = undefined
-  }, [items])
-  const locKey = useRef(loc.key)
-  locKey.current = loc.key
-  useLayoutEffect(() => {  // layout: saved before the document view replaces the list and resets the scroll
-    const scroller = area.current?.closest('.content')
-    if (!scroller) return
-    let top = scroller.scrollTop
-    const onScroll = () => { top = scroller.scrollTop }
-    scroller.addEventListener('scroll', onScroll, { passive: true })
-    return () => {
-      scroller.removeEventListener('scroll', onScroll)
-      // saved when the list is left (the document view replaces it): its history entry remembers the place
-      if (itemsRef.current.length) {
-        listPlaces.delete(locKey.current)
-        listPlaces.set(locKey.current, { n: itemsRef.current.length, top })
-        if (listPlaces.size > 50) listPlaces.delete(listPlaces.keys().next().value!)
-      }
-    }
-  }, [])
+  const { items, setItems, total, setTotal, loading, fetchList, itemsRef, shown, shownQuery, gone } = useDocList(query, toast)
+  const fileTypes = useFileTypes(showFilters, total)
+  useListPlace(area, items, itemsRef, fetchList, loc.key)
   /** reload everything loaded so far, in one request */
   const load = useCallback(() => fetchList(0, Math.max(PAGE, itemsRef.current.length)), [fetchList])
   const loadMore = () => fetchList(itemsRef.current.length, PAGE)
-  // scrolling near the end loads the next documents by itself, up to AUTO_MAX on the page; from there on (or when an
-  // automatic load brought nothing new) the Load more button does it, so the page does not grow without end
-  const moreRef = useRef<HTMLDivElement>(null)
-  const autoAt = useRef(-1) // list length the last automatic load started from: never twice from the same one
-  useEffect(() => { autoAt.current = -1 }, [fetchList]) // a new search or filter: a new list
-  const moreNow = useRef({ loading, more: loadMore })
-  moreNow.current = { loading, more: loadMore }
-  const autoOn = items.length < AUTO_MAX && autoAt.current !== items.length
-  const showMoreBtn = !autoOn && !(loading && autoAt.current === items.length)
-  useEffect(() => {
-    const el = moreRef.current, root = el?.closest('.content')
-    if (!el || !root || !autoOn) return
-    const io = new IntersectionObserver((es) => {
-      if (!es.some((e) => e.isIntersecting) || moreNow.current.loading || autoAt.current === itemsRef.current.length) return
-      autoAt.current = itemsRef.current.length
-      moreNow.current.more()
-    }, { root, rootMargin: '0px 0px 800px 0px' }) // starts about a screen before the end is reached
-    io.observe(el)
-    return () => io.disconnect()
-  }, [autoOn, loading, items.length < total])
+  const { moreRef, showMoreBtn } = useAutoLoad(items, total, loading, loadMore, fetchList, itemsRef)
   // arriving from a document ("Show in folders"): scroll to it and flash it once; load further pages until it is found
   const hl: number | undefined = (loc.state as any)?.highlight
   const hlDone = useRef('')
@@ -324,64 +199,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   }, [load])
 
   const setParam = (k: string, v: string) => { const p = new URLSearchParams(params); v ? p.set(k, v) : p.delete(k); setParams(p) }
-  // rubber-band selection: press on empty space and drag; Ctrl/Shift adds to the selection, a plain click clears it
-  const area = useRef<HTMLDivElement>(null)
-  const [band, setBand] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
-  const startBand = (e: React.MouseEvent) => {
-    if (e.button !== 0 || !area.current) return
-    if ((e.target as HTMLElement).closest('[data-doc-id], [data-upload-id], button, input, a, thead, .dd-pop')) return
-    const wrap = area.current
-    const r0 = wrap.getBoundingClientRect()
-    const sx = e.clientX - r0.left, sy = e.clientY - r0.top
-    const additive = e.ctrlKey || e.metaKey || e.shiftKey
-    const base = additive ? new Set(sel) : new Set<number>()
-    const upBase = additive ? new Set(upSel) : new Set<string>()
-    const scroller = wrap.closest('.content') as HTMLElement | null
-    // every card's box relative to the list, measured once: scrolling moves the list and its cards together
-    const boxes = <K,>(q: string, key: (el: HTMLElement) => K) => Array.from(wrap.querySelectorAll<HTMLElement>(q)).map((el) => {
-      const b = el.getBoundingClientRect()
-      return { key: key(el), x: b.left - r0.left, y: b.top - r0.top, w: b.width, h: b.height }
-    })
-    const docBoxes = boxes('[data-doc-id]', (el) => Number(el.dataset.docId))
-    const upBoxes = boxes('[data-upload-id]', (el) => el.dataset.uploadId!)
-    const hit = <K,>(list: { key: K; x: number; y: number; w: number; h: number }[], from: Set<K>, x: number, y: number, w: number, h: number) => {
-      const next = new Set(from)
-      for (const b of list) if (b.x < x + w && b.x + b.w > x && b.y < y + h && b.y + b.h > y) next.add(b.key)
-      return next
-    }
-    const same = <K,>(a: Set<K>, b: Set<K>) => a.size === b.size && [...a].every((k) => b.has(k))
-    let moved = false, frame = 0, last: MouseEvent | null = null
-    e.preventDefault()
-    // mouse moves are handled once per frame, with the latest position
-    const step = () => {
-      frame = 0
-      const ev = last!
-      const r = wrap.getBoundingClientRect()
-      const cx = ev.clientX - r.left, cy = ev.clientY - r.top
-      if (!moved && Math.abs(cx - sx) + Math.abs(cy - sy) < 5) return
-      moved = true
-      const x = Math.min(sx, cx), y = Math.min(sy, cy), w = Math.abs(cx - sx), h = Math.abs(cy - sy)
-      setBand({ x, y, w, h })
-      const next = hit(docBoxes, base, x, y, w, h), upNext = hit(upBoxes, upBase, x, y, w, h)
-      setSel((cur) => (same(cur, next) ? cur : next)) // unchanged selection: the list is not redrawn
-      setUpSel((cur) => (same(cur, upNext) ? cur : upNext))
-      if (scroller) {  // auto-scroll near the edges
-        const sr = scroller.getBoundingClientRect()
-        if (ev.clientY > sr.bottom - 40) scroller.scrollTop += 20
-        else if (ev.clientY < sr.top + 100) scroller.scrollTop -= 20
-      }
-    }
-    const move = (ev: MouseEvent) => { last = ev; if (!frame) frame = requestAnimationFrame(step) }
-    const up = () => {
-      if (frame) { cancelAnimationFrame(frame); step() } // the last move still counts
-      window.removeEventListener('mousemove', move)
-      window.removeEventListener('mouseup', up)
-      setBand(null)
-      if (!moved && !additive) { setSel(new Set()); setUpSel(new Set()) }
-    }
-    window.addEventListener('mousemove', move)
-    window.addEventListener('mouseup', up)
-  }
+  const { band, startBand } = useRubberBand(area, sel, upSel, setSel, setUpSel)
   const toggle = (id: number) => setSel((cur) => { const s = new Set(cur); s.has(id) ? s.delete(id) : s.add(id); return s })
   const upToggle = (id: string) => { const s = new Set(upSel); s.has(id) ? s.delete(id) : s.add(id); setUpSel(s) }
   // uploads in progress: only in the main list, only those going to the folder shown; optional state filter
@@ -504,48 +322,12 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const heading = view === 'trash' ? t('trash') : view === 'rejected' ? t('rejected') : folderId ? folderPath(folders, folderId) : unfiled ? t('not_in_folders') : t('all_documents')
 
   // files dragged in from the computer and dropped anywhere on the list: uploaded into the folder shown (as the
-  // dialog would with its defaults). Only files from outside: documents dragged within the page carry no 'Files'.
-  // fileOver: what is being dragged, as far as the types tell (none supported -> "not supported", no drop)
-  const [fileOver, setFileOver] = useState<false | 'ok' | 'some' | 'none'>(false)
-  const dragDepth = useRef(0) // enter/leave fire for every child crossed: count them to know when the pointer left
-  // the overlay's message sits at the centre of the part of the overlay that is on screen (the list can be much
-  // taller than the window and scrolled anywhere)
-  const [dropCenter, setDropCenter] = useState<{ x: number; y: number } | null>(null)
-  useLayoutEffect(() => {
-    if (!fileOver || !area.current) return setDropCenter(null)
-    const r = area.current.getBoundingClientRect()
-    const s = (area.current.closest('.content') as HTMLElement | null)?.getBoundingClientRect()
-    const top = Math.max(r.top, s?.top ?? 0, 0), bottom = Math.min(r.bottom, s?.bottom ?? innerHeight, innerHeight)
-    const left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth)
-    setDropCenter({ x: (left + right) / 2, y: (top + bottom) / 2 })
-  }, [!!fileOver])
-  // a refused drop (unsupported files) or a drag that ended outside leaves no drop event to clear the overlay;
-  // mouse moves never happen during a drag, so the first one after it ends does
-  useEffect(() => {
-    if (!fileOver) return
-    const reset = () => { dragDepth.current = 0; setFileOver(false) }
-    document.addEventListener('mousemove', reset)
-    return () => document.removeEventListener('mousemove', reset)
-  }, [fileOver])
-  const acceptsFiles = view === 'active' && !upload
-  const isFileDrag = (e: React.DragEvent) => acceptsFiles && Array.from(e.dataTransfer.types).includes('Files')
-  const fileDrop = {
-    onDragEnter: (e: React.DragEvent) => { if (!isFileDrag(e)) return; e.preventDefault(); dragDepth.current++; setFileOver(dragVerdict(e.dataTransfer)) },
-    onDragOver: (e: React.DragEvent) => {
-      if (!isFileDrag(e)) return
-      e.preventDefault()
-      e.dataTransfer.dropEffect = dragVerdict(e.dataTransfer) === 'none' ? 'none' : 'copy'
-    },
-    onDragLeave: (e: React.DragEvent) => { if (!isFileDrag(e)) return; if (--dragDepth.current <= 0) { dragDepth.current = 0; setFileOver(false) } },
-    onDrop: async (e: React.DragEvent) => {
-      if (!isFileDrag(e)) return
-      e.preventDefault(); dragDepth.current = 0; setFileOver(false)
-      // only what can be uploaded (type, size); the rest is named in a message
-      const { ok, skipped } = checkItems(await itemsFromDrop(e.dataTransfer))
-      if (ok.length) uploads.add(toUploads(ok, { folder: folderId, tagIds: [], combine: false, low: false }))
-      if (skipped.length) toast(skippedMessage(t, skipped))
-    },
-  }
+  // dialog would with its defaults); only what can be uploaded (type, size), the rest is named in a message
+  const { fileOver, dropCenter, fileDrop } = useFileDrop(area, view === 'active' && !upload, (items) => {
+    const { ok, skipped } = checkItems(items)
+    if (ok.length) uploads.add(toUploads(ok, { folder: folderId, tagIds: [], combine: false, low: false }))
+    if (skipped.length) toast(skippedMessage(t, skipped))
+  })
 
   const searchMode = !!params.get('q')
   // an occurrence opens the place it is in: page text -> that page with the Text tab, context -> the Info tab with
@@ -631,42 +413,8 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
       </div>
       {view === 'rejected' && <div className="filters muted small">{t('rejected_help')}</div>}
       {view === 'trash' && <div className="filters muted small">{t('trash_help')}</div>}
-      {showFilters && view === 'active' && (
-        <div className="filters filter-panel">
-          <Field label={t('source')}><Select value={params.get('source') || ''} onChange={(v) => setParam('source', v)}
-            options={[{ value: '', label: t('any') }, ...['upload', 'whatsapp', 'telegram', 'email', 'import'].map((x) => ({ value: x, label: t('source_' + x) }))]} /></Field>
-          <Field label={t('file_type')}><Select value={params.get('file_type') || ''} onChange={(v) => setParam('file_type', v)}
-            options={[{ value: '', label: t('any') }, ...fileTypes.map((x) => ({ value: x.value, label: `${x.label} (${x.count})` })),
-              // a type picked earlier (link) that no document has any more stays shown
-              ...(params.get('file_type') && !fileTypes.some((x) => x.value === params.get('file_type')) ? [{ value: params.get('file_type')!, label: params.get('file_type')!.toUpperCase() }] : [])]} /></Field>
-          {/* one Status filter: document states (review param) and, while files are uploaded from this browser, upload
-              states (upload param, shows those uploads only) */}
-          <Field label={t('status')}><Select value={upFilter ? 'up:' + upFilter : params.get('review') || ''}
-            onChange={(v) => {
-              const p = new URLSearchParams(params)
-              p.delete('review'); p.delete('upload')
-              if (v.startsWith('up:')) p.set('upload', v.slice(3)); else if (v) p.set('review', v)
-              setParams(p)
-            }}
-            options={[{ value: '', label: t('any') }, { value: 'queued', label: t('queued') }, { value: 'processing', label: t('processing') },
-              { value: 'needs_review', label: t('needs_review') }, { value: 'check', label: t('st_check') }, { value: 'ok', label: t('st_ok') },
-              { value: 'error', label: t('error') },
-              ...(uploads.tasks.length > 0 || upFilter ? [{ value: 'up:uploading', label: t('up_f_uploading') },
-                { value: 'up:paused', label: t('st_up_paused') }, { value: 'up:failed', label: t('st_up_failed') }] : [])]} /></Field>
-          <Field label={t('language')}><Select value={params.get('language') || ''} onChange={(v) => setParam('language', v)}
-            options={[{ value: '', label: t('any') }, { value: 'ru', label: 'RU' }, { value: 'en', label: 'EN' }, { value: 'mixed', label: 'RU + EN' }]} /></Field>
-          {([['received', 'received'], ['date', 'doc_date']] as const).map(([k, label]) => (
-            <Field key={k} label={t(label)}><DateRangeFilter label={t(label)} from={params.get(`${k}_from`) || ''} to={params.get(`${k}_to`) || ''}
-              onChange={(f, to) => setParams((p) => { const n = new URLSearchParams(p); f ? n.set(`${k}_from`, f) : n.delete(`${k}_from`); to ? n.set(`${k}_to`, to) : n.delete(`${k}_to`); return n })} /></Field>
-          ))}
-          {/* pick a sender / chat from the list, or type part of a name: "ant" finds every sender containing it */}
-          {(['sender', 'chat'] as const).map((k) => (
-            <Field key={k} label={t(k)}><Combo className="text-filter" placeholder={t('any')} value={params.get(k) || ''} onCommit={(v) => setParam(k, v)}
-              load={(q) => api(`/api/documents/suggest?field=${k}&q=${encodeURIComponent(q)}`)} /></Field>
-          ))}
-          {activeFilters > 0 && <button className="link reset-filters" onClick={resetFilters}><X size={14} /> {t('reset_filters')}</button>}
-        </div>
-      )}
+      {showFilters && view === 'active' && <FilterPanel fileTypes={fileTypes} upFilter={upFilter} hasUploads={uploads.tasks.length > 0}
+        activeFilters={activeFilters} resetFilters={resetFilters} />}
       </div>
       <div ref={area} className="results" onMouseDown={startBand}>
       {band && <div className="band" style={{ left: band.x, top: band.y, width: band.w, height: band.h }} />}
@@ -727,4 +475,307 @@ const isSearch = (s: string | null) => !!s && new URLSearchParams(s).has('q')
 /** A filter with its name in small type on the box's top border, at the left (instead of "Name: value" inside). */
 function Field({ label, wide, children }: { label: string; wide?: boolean; children: React.ReactNode }) {
   return <span className={'flt' + (wide ? ' flt-wide' : '')}><span className="flt-label">{label}</span>{children}</span>
+}
+
+/** The File type filter's options: every file type there is among the documents, with counts. Fetched once when the
+ *  page loads, so the panel opens with its final width (the select is as wide as its longest option: filled in only
+ *  after opening, it widened and the bar jumped); again when the filters open and whenever documents change
+ *  (trashed, deleted, arrived), so the counts stay true while the panel is open. */
+function useFileTypes(showFilters: boolean, total: number) {
+  const [fileTypes, setFileTypes] = useState<{ value: string; label: string; count: number }[]>([])
+  const getFileTypes = useCallback(() =>
+    api<typeof fileTypes>('/api/documents/suggest?field=file_type&limit=100').then(setFileTypes).catch(() => {}), [])
+  useEffect(() => { getFileTypes() }, [getFileTypes])
+  useEffect(() => {
+    if (!showFilters) return
+    getFileTypes()
+    window.addEventListener('soroka:reload', getFileTypes)
+    return () => window.removeEventListener('soroka:reload', getFileTypes)
+  }, [showFilters, total, getFileTypes])
+  return fileTypes
+}
+
+/** Back from a document (or any page opened from here): the list as it was left, with as many documents loaded
+ *  ("Load more") and scrolled to the same place; saved per history entry when the list is left. Also loads the
+ *  list whenever its query changes (`fetchList` is new). */
+function useListPlace(area: React.RefObject<HTMLDivElement>, items: DocSummary[], itemsRef: React.MutableRefObject<DocSummary[]>,
+  fetchList: (offset: number, n: number) => void, key: string) {
+  const place = useRef(listPlaces.get(key))
+  const restoreTop = useRef(place.current?.top)
+  const firstFetch = useRef(fetchList)
+  useEffect(() => {
+    // only for the list as it was opened: a new search or filter starts from the top as before
+    const n = fetchList === firstFetch.current ? place.current?.n : undefined
+    fetchList(0, Math.max(PAGE, n || 0))
+  }, [fetchList])
+  useLayoutEffect(() => {
+    const scroller = area.current?.closest('.content')
+    if (restoreTop.current == null || !items.length || !scroller) return
+    scroller.scrollTop = restoreTop.current
+    restoreTop.current = undefined
+  }, [items])
+  const locKey = useRef(key)
+  locKey.current = key
+  useLayoutEffect(() => {  // layout: saved before the document view replaces the list and resets the scroll
+    const scroller = area.current?.closest('.content')
+    if (!scroller) return
+    let top = scroller.scrollTop
+    const onScroll = () => { top = scroller.scrollTop }
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      scroller.removeEventListener('scroll', onScroll)
+      // saved when the list is left (the document view replaces it): its history entry remembers the place
+      if (itemsRef.current.length) {
+        listPlaces.delete(locKey.current)
+        listPlaces.set(locKey.current, { n: itemsRef.current.length, top })
+        if (listPlaces.size > 50) listPlaces.delete(listPlaces.keys().next().value!)
+      }
+    }
+  }, [])
+}
+
+/** Rubber-band selection: press on empty space and drag; Ctrl/Shift adds to the selection, a plain click clears it. */
+function useRubberBand(area: React.RefObject<HTMLDivElement>, sel: Set<number>, upSel: Set<string>,
+  setSel: React.Dispatch<React.SetStateAction<Set<number>>>, setUpSel: React.Dispatch<React.SetStateAction<Set<string>>>) {
+  const [band, setBand] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
+  const startBand = (e: React.MouseEvent) => {
+    if (e.button !== 0 || !area.current) return
+    if ((e.target as HTMLElement).closest('[data-doc-id], [data-upload-id], button, input, a, thead, .dd-pop')) return
+    const wrap = area.current
+    const r0 = wrap.getBoundingClientRect()
+    const sx = e.clientX - r0.left, sy = e.clientY - r0.top
+    const additive = e.ctrlKey || e.metaKey || e.shiftKey
+    const base = additive ? new Set(sel) : new Set<number>()
+    const upBase = additive ? new Set(upSel) : new Set<string>()
+    const scroller = wrap.closest('.content') as HTMLElement | null
+    // every card's box relative to the list, measured once: scrolling moves the list and its cards together
+    const boxes = <K,>(q: string, key: (el: HTMLElement) => K) => Array.from(wrap.querySelectorAll<HTMLElement>(q)).map((el) => {
+      const b = el.getBoundingClientRect()
+      return { key: key(el), x: b.left - r0.left, y: b.top - r0.top, w: b.width, h: b.height }
+    })
+    const docBoxes = boxes('[data-doc-id]', (el) => Number(el.dataset.docId))
+    const upBoxes = boxes('[data-upload-id]', (el) => el.dataset.uploadId!)
+    const hit = <K,>(list: { key: K; x: number; y: number; w: number; h: number }[], from: Set<K>, x: number, y: number, w: number, h: number) => {
+      const next = new Set(from)
+      for (const b of list) if (b.x < x + w && b.x + b.w > x && b.y < y + h && b.y + b.h > y) next.add(b.key)
+      return next
+    }
+    const same = <K,>(a: Set<K>, b: Set<K>) => a.size === b.size && [...a].every((k) => b.has(k))
+    let moved = false, frame = 0, last: MouseEvent | null = null
+    e.preventDefault()
+    // mouse moves are handled once per frame, with the latest position
+    const step = () => {
+      frame = 0
+      const ev = last!
+      const r = wrap.getBoundingClientRect()
+      const cx = ev.clientX - r.left, cy = ev.clientY - r.top
+      if (!moved && Math.abs(cx - sx) + Math.abs(cy - sy) < 5) return
+      moved = true
+      const x = Math.min(sx, cx), y = Math.min(sy, cy), w = Math.abs(cx - sx), h = Math.abs(cy - sy)
+      setBand({ x, y, w, h })
+      const next = hit(docBoxes, base, x, y, w, h), upNext = hit(upBoxes, upBase, x, y, w, h)
+      setSel((cur) => (same(cur, next) ? cur : next)) // unchanged selection: the list is not redrawn
+      setUpSel((cur) => (same(cur, upNext) ? cur : upNext))
+      if (scroller) {  // auto-scroll near the edges
+        const sr = scroller.getBoundingClientRect()
+        if (ev.clientY > sr.bottom - 40) scroller.scrollTop += 20
+        else if (ev.clientY < sr.top + 100) scroller.scrollTop -= 20
+      }
+    }
+    const move = (ev: MouseEvent) => { last = ev; if (!frame) frame = requestAnimationFrame(step) }
+    const up = () => {
+      if (frame) { cancelAnimationFrame(frame); step() } // the last move still counts
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', up)
+      setBand(null)
+      if (!moved && !additive) { setSel(new Set()); setUpSel(new Set()) }
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up)
+  }
+  return { band, startBand }
+}
+
+/** Files dragged in from the computer onto the list (`enabled`): what is being dragged as far as the types tell
+ *  (fileOver: 'ok' | 'some' | 'none' supported), where the overlay's message goes, the drop handlers. Only files
+ *  from outside: documents dragged within the page carry no 'Files'. */
+function useFileDrop(area: React.RefObject<HTMLDivElement>, enabled: boolean, onDrop: (items: Item[]) => void) {
+  const [fileOver, setFileOver] = useState<false | 'ok' | 'some' | 'none'>(false)
+  const dragDepth = useRef(0) // enter/leave fire for every child crossed: count them to know when the pointer left
+  // the overlay's message sits at the centre of the part of the overlay that is on screen (the list can be much
+  // taller than the window and scrolled anywhere)
+  const [dropCenter, setDropCenter] = useState<{ x: number; y: number } | null>(null)
+  useLayoutEffect(() => {
+    if (!fileOver || !area.current) return setDropCenter(null)
+    const r = area.current.getBoundingClientRect()
+    const s = (area.current.closest('.content') as HTMLElement | null)?.getBoundingClientRect()
+    const top = Math.max(r.top, s?.top ?? 0, 0), bottom = Math.min(r.bottom, s?.bottom ?? innerHeight, innerHeight)
+    const left = Math.max(r.left, 0), right = Math.min(r.right, innerWidth)
+    setDropCenter({ x: (left + right) / 2, y: (top + bottom) / 2 })
+  }, [!!fileOver])
+  // a refused drop (unsupported files) or a drag that ended outside leaves no drop event to clear the overlay;
+  // mouse moves never happen during a drag, so the first one after it ends does
+  useEffect(() => {
+    if (!fileOver) return
+    const reset = () => { dragDepth.current = 0; setFileOver(false) }
+    document.addEventListener('mousemove', reset)
+    return () => document.removeEventListener('mousemove', reset)
+  }, [fileOver])
+  const isFileDrag = (e: React.DragEvent) => enabled && Array.from(e.dataTransfer.types).includes('Files')
+  const fileDrop = {
+    onDragEnter: (e: React.DragEvent) => { if (!isFileDrag(e)) return; e.preventDefault(); dragDepth.current++; setFileOver(dragVerdict(e.dataTransfer)) },
+    onDragOver: (e: React.DragEvent) => {
+      if (!isFileDrag(e)) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = dragVerdict(e.dataTransfer) === 'none' ? 'none' : 'copy'
+    },
+    onDragLeave: (e: React.DragEvent) => { if (!isFileDrag(e)) return; if (--dragDepth.current <= 0) { dragDepth.current = 0; setFileOver(false) } },
+    onDrop: async (e: React.DragEvent) => {
+      if (!isFileDrag(e)) return
+      e.preventDefault(); dragDepth.current = 0; setFileOver(false)
+      onDrop(await itemsFromDrop(e.dataTransfer))
+    },
+  }
+  return { fileOver, dropCenter, fileDrop }
+}
+
+/** The Filters panel (source, file type, status, language, dates, sender, chat); the filters live in the address. */
+function FilterPanel({ fileTypes, upFilter, hasUploads, activeFilters, resetFilters }: {
+  fileTypes: { value: string; label: string; count: number }[]; upFilter: string; hasUploads: boolean
+  activeFilters: number; resetFilters: () => void
+}) {
+  const { t } = useT()
+  const [params, setParams] = useSearchParams()
+  const setParam = (k: string, v: string) => { const p = new URLSearchParams(params); v ? p.set(k, v) : p.delete(k); setParams(p) }
+  return (
+    <div className="filters filter-panel">
+      <Field label={t('source')}><Select value={params.get('source') || ''} onChange={(v) => setParam('source', v)}
+        options={[{ value: '', label: t('any') }, ...['upload', 'whatsapp', 'telegram', 'email', 'import'].map((x) => ({ value: x, label: t('source_' + x) }))]} /></Field>
+      <Field label={t('file_type')}><Select value={params.get('file_type') || ''} onChange={(v) => setParam('file_type', v)}
+        options={[{ value: '', label: t('any') }, ...fileTypes.map((x) => ({ value: x.value, label: `${x.label} (${x.count})` })),
+          // a type picked earlier (link) that no document has any more stays shown
+          ...(params.get('file_type') && !fileTypes.some((x) => x.value === params.get('file_type')) ? [{ value: params.get('file_type')!, label: params.get('file_type')!.toUpperCase() }] : [])]} /></Field>
+      {/* one Status filter: document states (review param) and, while files are uploaded from this browser, upload
+          states (upload param, shows those uploads only) */}
+      <Field label={t('status')}><Select value={upFilter ? 'up:' + upFilter : params.get('review') || ''}
+        onChange={(v) => {
+          const p = new URLSearchParams(params)
+          p.delete('review'); p.delete('upload')
+          if (v.startsWith('up:')) p.set('upload', v.slice(3)); else if (v) p.set('review', v)
+          setParams(p)
+        }}
+        options={[{ value: '', label: t('any') }, { value: 'queued', label: t('queued') }, { value: 'processing', label: t('processing') },
+          { value: 'needs_review', label: t('needs_review') }, { value: 'check', label: t('st_check') }, { value: 'ok', label: t('st_ok') },
+          { value: 'error', label: t('error') },
+          ...(hasUploads || upFilter ? [{ value: 'up:uploading', label: t('up_f_uploading') },
+            { value: 'up:paused', label: t('st_up_paused') }, { value: 'up:failed', label: t('st_up_failed') }] : [])]} /></Field>
+      <Field label={t('language')}><Select value={params.get('language') || ''} onChange={(v) => setParam('language', v)}
+        options={[{ value: '', label: t('any') }, { value: 'ru', label: 'RU' }, { value: 'en', label: 'EN' }, { value: 'mixed', label: 'RU + EN' }]} /></Field>
+      {([['received', 'received'], ['date', 'doc_date']] as const).map(([k, label]) => (
+        <Field key={k} label={t(label)}><DateRangeFilter label={t(label)} from={params.get(`${k}_from`) || ''} to={params.get(`${k}_to`) || ''}
+          onChange={(f, to) => setParams((p) => { const n = new URLSearchParams(p); f ? n.set(`${k}_from`, f) : n.delete(`${k}_from`); to ? n.set(`${k}_to`, to) : n.delete(`${k}_to`); return n })} /></Field>
+      ))}
+      {/* pick a sender / chat from the list, or type part of a name: "ant" finds every sender containing it */}
+      {(['sender', 'chat'] as const).map((k) => (
+        <Field key={k} label={t(k)}><Combo className="text-filter" placeholder={t('any')} value={params.get(k) || ''} onCommit={(v) => setParam(k, v)}
+          load={(q) => api(`/api/documents/suggest?field=${k}&q=${encodeURIComponent(q)}`)} /></Field>
+      ))}
+      {activeFilters > 0 && <button className="link reset-filters" onClick={resetFilters}><X size={14} /> {t('reset_filters')}</button>}
+    </div>
+  )
+}
+
+/** The list's query string (without paging) for what the address asks. */
+function listQuery(params: URLSearchParams, view: string, includeSubfolders: boolean): string {
+  const p = new URLSearchParams({ view })
+  const g = (k: string) => params.get(k) || ''
+  if (g('q')) p.set('q', g('q'))
+  if (g('folder') === 'none') p.set('unfiled', 'true')
+  else if (g('folder')) { p.set('folder_id', g('folder')); if (includeSubfolders) p.set('subfolders', 'true') }
+  if (g('tags')) p.set(g('tag_mode') === 'or' ? 'tags_any' : 'tags_all', g('tags'))
+  if (g('tags_not')) p.set('tags_not', g('tags_not'))
+  for (const k of ['source', 'file_type', 'review', 'status', 'sender', 'chat', 'received_from', 'received_to', 'date_from', 'date_to', 'sort', 'language'])
+    if (g(k)) p.set(k, g(k))
+  return p.toString()
+}
+
+/** The documents listed for `query()`: fetched in pages, answers that arrive late or answer another query dropped,
+ *  an unchanged answer not applied (no redraw). */
+function useDocList(query: () => string, toast: (m: string) => void) {
+  const [items, setItems] = useState<DocSummary[]>([])
+  const [total, setTotal] = useState(0)
+  const [loading, setLoading] = useState(false)
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+  const loadSeq = useRef(0) // numbers the requests
+  const appliedSeq = useRef(0) // the newest answer on screen: an older one arriving later must not replace it
+  const curQuery = useRef('') // search-as-you-type: an answer to a query no longer asked is dropped
+  const shown = useRef<string | null>(null) // the text of the answer on screen (offset 0)
+  const shownQuery = useRef<string | null>(null) // the query the documents on screen were listed for
+  // documents whose permanent deletion is under way: gone from the list at once (emptying a large trash takes a while)
+  const gone = useRef<Set<number>>(new Set())
+  /** offset 0: (re)load the first n documents in place of the list; offset > 0: add the next n ("Load more") */
+  const fetchList = useCallback((offset: number, n: number) => {
+    const seq = ++loadSeq.current
+    const q = query()
+    curQuery.current = q
+    setLoading(true)
+    // a new search (other text, or into / out of a search): what is on screen answers another question, so it goes
+    // and "Loading…" shows until the answer comes. Kept, it flashed: the plain list shown as search results, or the
+    // results for "te" (one match) still there while "test" (none) was asked. A refresh of the same query and
+    // changes to the plain list keep the documents on screen until the new answer replaces them.
+    if (offset === 0 && q !== shownQuery.current && (isSearch(q) || isSearch(shownQuery.current))) {
+      shownQuery.current = q
+      shown.current = null
+      setItems([])
+      setTotal(0)
+    }
+    api(`/api/documents?${q}&offset=${offset}&limit=${n}`, { raw: true }).then((res: Response) => res.text()).then((text) => {
+      // an answer to the same query is shown even when newer reloads are on their way: many uploads finishing one
+      // after another each ask for a reload, and dropping all but the last kept every saved upload waiting for the
+      // last one (each list request outlasted the gap to the next save)
+      if (q !== curQuery.current || seq < appliedSeq.current) return
+      appliedSeq.current = seq
+      shownQuery.current = q
+      // same answer as what is on screen (next letter of the same word, background refresh): leave the list alone
+      if (offset === 0) { if (text === shown.current) return; shown.current = text } else shown.current = null
+      const r = JSON.parse(text)
+      // documents being deleted stay hidden until the deletion is done (the server lists them until it commits)
+      const items = r.items.filter((d: DocSummary) => !gone.current.has(d.id))
+      setTotal(Math.max(0, r.total - (r.items.length - items.length)))
+      setItems((cur) => {
+        const next = keepUnchanged(cur, items)
+        if (offset === 0) return next
+        const have = new Set(cur.map((d) => d.id)) // the list may have shifted since: no document twice
+        return [...cur, ...next.filter((d) => !have.has(d.id))]
+      })
+    })
+      .catch((e) => { if (seq === loadSeq.current) toast(e.detail) }).finally(() => { if (seq === loadSeq.current) setLoading(false) })
+  }, [query])
+  return { items, setItems, total, setTotal, loading, fetchList, itemsRef, shown, shownQuery, gone }
+}
+
+/** Scrolling near the end loads the next documents by itself, up to AUTO_MAX on the page; from there on (or when an
+ *  automatic load brought nothing new) the Load more button does it, so the page does not grow without end. */
+function useAutoLoad(items: DocSummary[], total: number, loading: boolean, loadMore: () => void,
+  fetchList: unknown, itemsRef: React.MutableRefObject<DocSummary[]>) {
+  const moreRef = useRef<HTMLDivElement>(null)
+  const autoAt = useRef(-1) // list length the last automatic load started from: never twice from the same one
+  useEffect(() => { autoAt.current = -1 }, [fetchList]) // a new search or filter: a new list
+  const moreNow = useRef({ loading, more: loadMore })
+  moreNow.current = { loading, more: loadMore }
+  const autoOn = items.length < AUTO_MAX && autoAt.current !== items.length
+  const showMoreBtn = !autoOn && !(loading && autoAt.current === items.length)
+  useEffect(() => {
+    const el = moreRef.current, root = el?.closest('.content')
+    if (!el || !root || !autoOn) return
+    const io = new IntersectionObserver((es) => {
+      if (!es.some((e) => e.isIntersecting) || moreNow.current.loading || autoAt.current === itemsRef.current.length) return
+      autoAt.current = itemsRef.current.length
+      moreNow.current.more()
+    }, { root, rootMargin: '0px 0px 800px 0px' }) // starts about a screen before the end is reached
+    io.observe(el)
+    return () => io.disconnect()
+  }, [autoOn, loading, items.length < total])
+  return { moreRef, showMoreBtn }
 }
