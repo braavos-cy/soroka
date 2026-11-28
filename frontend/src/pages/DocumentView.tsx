@@ -149,7 +149,7 @@ export default function DocumentView() {
       .then(() => { reloadStore(); window.dispatchEvent(new Event('soroka:reload')) }).catch((e) => toast(e.detail))
     goBack()
   }
-  const restore = async () => { await api('/api/documents/bulk', { body: { ids: [doc.id], action: 'restore' } }); loadDoc(); reloadStore() }
+  const restore = async () => { try { await api('/api/documents/bulk', { body: { ids: [doc.id], action: 'restore' } }); loadDoc(); reloadStore() } catch (e: any) { toast(e.detail) } }
   const purge = async () => {
     if (!(await dlg.confirm({ title: t('purge') + '?', message: t('confirm_purge'), ok: t('purge'), danger: true }))) return
     api(`/api/documents/${doc.id}`, { method: 'DELETE' })
@@ -454,7 +454,7 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit }: { page: 
   if (page.kind === 'text' && page.status === 'ready') return (
     <div className="canvas-col"><div className="plain-text pre">{page.text ? <Marked text={page.text} q={q} scroll at={at} /> : t('no_text')}</div></div>
   )
-  if (!page.render_key && !page.rendered && page.status !== 'ready') return <div className="muted stage-msg">
+  if (!page.has_image && page.status !== 'ready') return <div className="muted stage-msg">
     {page.status === 'queued' ? <><Clock size={16} /> {t('page_queued')}</> : <><Loader2 size={16} className="spin" /> {t('not_ready')}</>}</div>
   const tf = preview && !comparing ? `rotate(${(preview.rotate || 0) - (preview.deskew || 0)}deg)` : undefined
   // hold "Original" to see the unmodified page in place of the result
@@ -575,9 +575,11 @@ function StageEditor({ stage, page, rec, edit, setMode, mode, setPreview }: any)
   const { t } = useT()
   const [deskew, setDeskew] = useState<number>(rec.deskew.angle)
   const [cl, setCl] = useState({ mode: rec.cleanup.mode || 'gray', strength: rec.cleanup.strength ?? 1 })
-  useEffect(() => { setDeskew(rec.deskew.angle); setCl({ mode: rec.cleanup.mode || 'gray', strength: rec.cleanup.strength ?? 1 }) }, [page.recipe_version])
-  const angle = rec.orientation.angle || 0
   const [ocrLangs, setOcrLangs] = useState<string>(rec.ocr.langs || 'rus+eng')
+  useEffect(() => {
+    setDeskew(rec.deskew.angle); setCl({ mode: rec.cleanup.mode || 'gray', strength: rec.cleanup.strength ?? 1 }); setOcrLangs(rec.ocr.langs || 'rus+eng')
+  }, [page.recipe_version])
+  const angle = rec.orientation.angle || 0
   switch (stage) {
     case 'acceptance':
       return (

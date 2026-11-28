@@ -245,6 +245,30 @@ export default function Sidebar() {
   )
 }
 
+/** Colour picker of a tag: follows the picker live, saves once the picking pauses (the picker reports every step of
+ *  a drag; each used to be a save, an audit entry and a reload of every list). */
+function TagColor({ color, onSave }: { color: string; onSave: (c: string) => void }) {
+  const [v, setV] = useState(color)
+  useEffect(() => setV(color), [color])
+  const timer = useRef<number>()
+  const pending = useRef<string | null>(null)
+  const save = useRef(onSave)
+  save.current = onSave
+  const flush = () => {
+    window.clearTimeout(timer.current)
+    if (pending.current != null) save.current(pending.current)
+    pending.current = null
+  }
+  useEffect(() => flush, []) // the dialog closed right after picking: still saved
+  const pick = (c: string) => {
+    setV(c)
+    pending.current = c !== color ? c : null
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(flush, 400)
+  }
+  return <input type="color" value={v} onChange={(e) => pick(e.target.value)} className="color-input" />
+}
+
 function TagManager({ onClose }: { onClose: () => void }) {
   const { t } = useT()
   const { tags, reload, toast, tagMaxLen } = useStore()
@@ -265,7 +289,7 @@ function TagManager({ onClose }: { onClose: () => void }) {
       <table className="list"><tbody>
         {sorted.map((tg) => (
           <tr key={tg.id}>
-            <td><input type="color" value={tg.color} onChange={(e) => upd(tg, { color: e.target.value })} className="color-input" /></td>
+            <td><TagColor color={tg.color} onSave={(color) => upd(tg, { color })} /></td>
             <td><TextInput small defaultValue={tg.name} maxLength={Math.max(tagMaxLen, tg.name.length)}
               onBlur={(e) => { const v = e.target.value.trim(); if (!v) e.target.value = tg.name; else if (v !== tg.name) upd(tg, { name: v }) }} /></td>
             <td className="muted small">{tg.count}</td>

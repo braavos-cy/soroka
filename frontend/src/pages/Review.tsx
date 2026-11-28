@@ -19,11 +19,11 @@ export default function ReviewPage() {
   const [detail, setDetail] = useState<any>(null)
   // the crop option clicked: only highlighted; Accept applies it
   const [picked, setPicked] = useState<string | null>(null)
-  const load = useCallback(() => api<Item[]>(`/api/review?include_medium=${medium}`).then((r) => { setItems(r); setIdx((i) => Math.min(i, Math.max(0, r.length - 1))) }), [medium])
+  const load = useCallback(() => api<Item[]>(`/api/review?include_medium=${medium}`).then((r) => { setItems(r); setIdx((i) => Math.min(i, Math.max(0, r.length - 1))) }).catch((e) => toast(e.detail)), [medium])
   useEffect(() => { load() }, [load])
   useEffect(() => { window.addEventListener('soroka:reload', load); return () => window.removeEventListener('soroka:reload', load) }, [load])
   const cur = items[idx]
-  useEffect(() => { setDetail(null); setPicked(null); if (cur) api(`/api/pages/${cur.page_id}`).then(setDetail) }, [cur?.page_id])
+  useEffect(() => { setDetail(null); setPicked(null); if (cur) api(`/api/pages/${cur.page_id}`).then(setDetail).catch((e) => toast(e.detail)) }, [cur?.page_id])
 
   const opts = detail ? cropOptions(detail.stages_detail, detail.width, detail.height) : []
   const act = useCallback(async (kind: 'accept' | 'non_document' | 'open') => {

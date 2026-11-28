@@ -215,7 +215,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   const [drawer, setDrawer] = useState(false)
   const loc = useLocation()
   useEffect(() => setDrawer(false), [loc.pathname, loc.search])
-  const logout = async () => { await api('/api/auth/logout', { method: 'POST' }); onLogout() }
+  const logout = async () => { try { await api('/api/auth/logout', { method: 'POST' }); onLogout() } catch (e: any) { toast(e.detail) } }
   // left pane: collapsible + resizable, remembered per browser
   const SIDE_DEFAULT = 260, SIDE_MIN = 180, SIDE_MAX = 520
   const [sideW, setSideW] = useState<number>(() => { try { return Number(localStorage.getItem('sideW')) || SIDE_DEFAULT } catch { return SIDE_DEFAULT } })

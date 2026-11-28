@@ -19,13 +19,16 @@ export default function AccountPage() {
   const [codes, setCodes] = useState<string[] | null>(null)
   const [setup, setSetup] = useState<any>(null)
   const [code, setCode] = useState('')
-  const load = () => { api('/api/auth/sessions').then(setSessions); api('/api/auth/tokens').then(setTokens) }
+  const load = () => { api('/api/auth/sessions').then(setSessions).catch((e) => toast(e.detail)); api('/api/auth/tokens').then(setTokens).catch((e) => toast(e.detail)) }
+  const revoke = async (url: string) => { try { await api(url, { method: 'DELETE' }); load() } catch (e: any) { toast(e.detail) } }
   useEffect(() => { load() }, [])
   const createToken = async () => {
     const name = await dlg.prompt({ title: t('create_token'), label: t('name'), placeholder: t('token_name_hint'), ok: t('create_token') })
     if (!name) return
-    const r = await api('/api/auth/tokens', { body: { name, scopes: ['ingest'] } })
-    setNewToken(r.token); load()
+    try {
+      const r = await api('/api/auth/tokens', { body: { name, scopes: ['ingest'] } })
+      setNewToken(r.token); load()
+    } catch (e: any) { toast(e.detail) }
   }
   const startSetup = async () => { try { setSetup(await api('/api/auth/totp/setup', { method: 'POST' })) } catch (e: any) { toast(e.detail) } }
   const finishSetup = async () => { try { const r = await api('/api/auth/totp/enable', { body: { code } }); setSetup(null); setCode(''); setCodes(r.recovery_codes) } catch (e: any) { toast(e.detail) } }
@@ -78,7 +81,7 @@ export default function AccountPage() {
             <table className="list"><tbody>
               {tokens.map((tk) => (
                 <tr key={tk.id} style={{ opacity: tk.revoked_at ? 0.4 : 1 }}><td>{tk.name}<div className="small muted">{tk.prefix}… · {tk.scopes.join(',')} · {fmtDate(tk.last_used_at, true)}</div></td>
-                  <td>{!tk.revoked_at && <button className="link" onClick={async () => { await api(`/api/auth/tokens/${tk.id}`, { method: 'DELETE' }); load() }}>{t('revoke')}</button>}</td></tr>
+                  <td>{!tk.revoked_at && <button className="link" onClick={() => revoke(`/api/auth/tokens/${tk.id}`)}>{t('revoke')}</button>}</td></tr>
               ))}
             </tbody></table>
           </div>
@@ -87,7 +90,7 @@ export default function AccountPage() {
             <table className="list"><tbody>
               {sessions.map((s) => (
                 <tr key={s.id}><td className="small">{s.user_agent.slice(0, 60)}<div className="muted">{s.ip} · {fmtDate(s.last_seen_at, true)}</div></td>
-                  <td>{s.current ? <span className="chip">{t('current')}</span> : <button className="link" onClick={async () => { await api(`/api/auth/sessions/${s.id}`, { method: 'DELETE' }); load() }}>{t('revoke')}</button>}</td></tr>
+                  <td>{s.current ? <span className="chip">{t('current')}</span> : <button className="link" onClick={() => revoke(`/api/auth/sessions/${s.id}`)}>{t('revoke')}</button>}</td></tr>
               ))}
             </tbody></table>
           </div>

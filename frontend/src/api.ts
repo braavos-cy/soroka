@@ -40,7 +40,8 @@ export async function apiIfChanged<T = any>(path: string, last: { current: strin
   return JSON.parse(text) as T
 }
 
-export async function downloadPost(path: string, body: any, filename: string) {
+/** Fetch a file (POST when there is a body, else GET) and hand it to the browser as a download named `filename`. */
+export async function downloadFile(path: string, filename: string, body?: any) {
   const r: Response = await api(path, { body, raw: true })
   const blob = await r.blob()
   const a = document.createElement('a')

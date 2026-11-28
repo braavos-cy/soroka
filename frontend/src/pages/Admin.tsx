@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { NavLink, Route, Routes } from 'react-router-dom'
-import { api, User } from '../api'
+import { api, downloadFile, User } from '../api'
 import { errText, useT } from '../i18n'
 import { generatePassword } from '../password'
 import { useStore } from '../store'
@@ -41,12 +41,12 @@ function Connectors() {
   const [editing, setEditing] = useState<any>(null)
   const [showUnreg, setShowUnreg] = useState<Record<string, boolean>>({})  // per platform; collapsed by default
   const load = useCallback(() => {
-    api('/api/admin/connectors').then(setConns)
-    api('/api/admin/chats').then(setChats)
+    api('/api/admin/connectors').then(setConns).catch(() => { /* the next poll tries again */ })
+    api('/api/admin/chats').then(setChats).catch(() => { /* the next poll tries again */ })
   }, [])
   useEffect(() => { load(); const i = setInterval(load, 5000); return () => clearInterval(i) }, [load])
-  const relink = async (p: string) => { if (await dlg.confirm({ title: t('relink') + '?', message: t('relink_confirm'), ok: t('relink'), danger: true })) { await api(`/api/admin/connectors/${p}/logout`, { method: 'POST' }); load() } }
-  const unregister = async (c: any) => { if (await dlg.confirm({ title: `${t('unregister')} «${c.chat_name || c.chat_id}»?`, ok: t('unregister'), danger: true })) { await api(`/api/admin/chats/${c.id}`, { method: 'DELETE' }); load() } }
+  const relink = async (p: string) => { if (await dlg.confirm({ title: t('relink') + '?', message: t('relink_confirm'), ok: t('relink'), danger: true })) { try { await api(`/api/admin/connectors/${p}/logout`, { method: 'POST' }); load() } catch (e: any) { toast(errText(t, e.detail)) } } }
+  const unregister = async (c: any) => { if (await dlg.confirm({ title: `${t('unregister')} «${c.chat_name || c.chat_id}»?`, ok: t('unregister'), danger: true })) { try { await api(`/api/admin/chats/${c.id}`, { method: 'DELETE' }); load() } catch (e: any) { toast(errText(t, e.detail)) } } }
   const leave = async (c: any) => {
     if (!await dlg.confirm({ title: `${t('leave_chat')} «${c.chat_name || c.chat_id}»?`, message: t('leave_chat_confirm'), ok: t('leave_chat'), danger: true })) return
     try { await api('/api/admin/chats/leave', { body: { platform: c.platform, chat_id: c.chat_id } }); load() } catch (e: any) { toast(errText(t, e.detail)) }
@@ -371,8 +371,9 @@ function Audit() {
 
 function System() {
   const { t } = useT()
+  const { toast } = useStore()
   const [s, setS] = useState<any>(null)
-  useEffect(() => { const l = () => api('/api/admin/system').then(setS); l(); const i = setInterval(l, 5000); return () => clearInterval(i) }, [])
+  useEffect(() => { const l = () => api('/api/admin/system').then(setS).catch(() => { /* the next poll tries again */ }); l(); const i = setInterval(l, 5000); return () => clearInterval(i) }, [])
   if (!s) return null
   return (
     <div className="row" style={{ alignItems: 'flex-start' }}>
@@ -384,7 +385,7 @@ function System() {
         <span>{t('documents')}</span><span>{s.documents}</span>
         <span>{t('pages')}</span><span>{s.pages}</span>
       </div>
-      <div className="card"><a href="/api/admin/export" onClick={async (e) => { e.preventDefault(); const r: Response = await api('/api/admin/export', { raw: true }); const b = await r.blob(); const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'soroka-export.zip'; a.click() }}><button>{t('export_data')}</button></a></div>
+      <div className="card"><a href="/api/admin/export" onClick={async (e) => { e.preventDefault(); try { await downloadFile('/api/admin/export', 'soroka-export.zip') } catch (err: any) { toast(errText(t, err.detail)) } }}><button>{t('export_data')}</button></a></div>
     </div>
   )
 }

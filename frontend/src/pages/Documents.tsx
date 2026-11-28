@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { api, DocSummary, downloadPost } from '../api'
+import { api, DocSummary, downloadFile } from '../api'
 import { plural, useT } from '../i18n'
 import { folderPath, useStore } from '../store'
 import { DND, DND_DOCS } from '../components/Sidebar'
@@ -439,7 +439,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const bulk = async (action: string, extra: any = {}) => {
     try { await api('/api/documents/bulk', { body: { ids: [...sel], action, ...extra } }); setSel(new Set()); load(); reload() } catch (e: any) { toast(e.detail) }
   }
-  const rescue = async (id: number) => { await api(`/api/documents/${id}/rescue`, { method: 'POST' }); load(); reload() }
+  const rescue = async (id: number) => { try { await api(`/api/documents/${id}/rescue`, { method: 'POST' }); load(); reload() } catch (e: any) { toast(e.detail) } }
   /** Permanent deletion: the documents leave the list at once and the request runs behind it (it takes a while for
    *  many documents); on failure the list is reloaded with what is really still there. `all`: every document in the
    *  list goes (Empty trash), also those not loaded yet. */
@@ -596,7 +596,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
             <FolderMenu label={t('sel_move')} onPick={(f) => bulk('move', { folder_id: f })} />
             <TagAdder exclude={[]} icon={<TagIcon size={16} />} label={t('sel_tag_add')} onAdd={(id) => bulk('tag_add', { tag_ids: [id] })} />
             <TagAdder exclude={[]} icon={<Tags size={16} />} label={t('sel_tag_remove')} noCreate onAdd={(id) => bulk('tag_remove', { tag_ids: [id] })} />
-            <button onClick={() => downloadPost('/api/documents/download-zip', { ids: [...sel], kind: 'pdf' }, 'documents.zip')}><Download size={16} /> <span>{t('sel_zip')}</span></button>
+            <button onClick={() => downloadFile('/api/documents/download-zip', 'documents.zip', { ids: [...sel], kind: 'pdf' })}><Download size={16} /> <span>{t('sel_zip')}</span></button>
             <button onClick={() => bulk('reprocess')} title={t('reprocess')}><RefreshCw size={16} /> <span>{t('sel_reprocess')}</span></button>
             <button className="danger" onClick={() => bulk('trash')}><Trash2 size={16} /> <span>{t('to_trash')}</span></button>
           </>}
