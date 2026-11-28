@@ -885,8 +885,10 @@ def _marked_non_document(db, page: m.Page) -> bool:
 
 
 def resume_processing(db, doc: m.Document) -> bool:
-    """Continue a stopped document: finished pages are kept, the others are processed from the start."""
-    if doc.status != "stopped":
+    """Continue a document taken out of the trash: finished pages are kept, the others are processed from the start.
+    Also one still marked queued / processing: no job runs for a trashed document (a folder deleted before
+    deleting stopped processing left its documents like that)."""
+    if doc.status not in ("stopped", "queued", "processing"):
         return False
     doc.status = "processing"
     db.commit()

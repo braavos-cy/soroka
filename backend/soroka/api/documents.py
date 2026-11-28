@@ -409,11 +409,12 @@ def bulk(body: BulkIn, request: Request, p: Principal = Depends(ui_user), db: DB
         audit(db, p, "documents_trashed", ",".join(str(d.id) for d in docs), client_ip(request))
         stop_processing(db, *docs)  # processing stops in the trash (resumed on restore); all in one pass
     elif body.action == "restore":
-        for d in docs:
+        restored = [d for d in docs if d.trashed_at is not None]
+        for d in restored:
             d.trashed_at = None
         audit(db, p, "documents_restored", ",".join(str(d.id) for d in docs), client_ip(request))
         db.commit()
-        for d in docs:  # continue where it stopped: finished pages are kept
+        for d in restored:  # continue where it stopped: finished pages are kept
             resume_processing(db, d)
     elif body.action == "reprocess":  # re-run the automatic stages of every selected document (not in the trash)
         jobs = [j for d in docs if d.trashed_at is None for j in _mark_reprocess(db, d)]

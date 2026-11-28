@@ -103,6 +103,9 @@ def delete_folder(fid: int, request: Request, confirm: bool = False, p: Principa
     db.delete(f)
     audit(db, p, "folder_deleted", fid, client_ip(request), name=f.name, trashed=len(active))
     db.commit()
+    if active:  # like any trashing: processing stops (restore resumes it)
+        from ..pipeline.runner import stop_processing_many  # lazy: keeps OpenCV out of API startup
+        stop_processing_many(db, active)
     return {"trashed": len(active)}
 
 
