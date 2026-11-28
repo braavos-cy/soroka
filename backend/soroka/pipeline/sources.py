@@ -24,7 +24,9 @@ def decode_images(data: bytes) -> list[np.ndarray]:
     """All frames for multi-page TIFF, first frame for GIF; EXIF orientation applied (and thus stripped)."""
     im = Image.open(io.BytesIO(data))
     fmt = (im.format or "").upper()
-    frames = [im] if fmt == "GIF" else list(ImageSequence.Iterator(im))
+    # the iterator hands out the same Image object seeked to the next frame: each frame is converted before moving
+    # on (collected first, every page was the last frame)
+    frames = [im] if fmt == "GIF" else ImageSequence.Iterator(im)
     out = []
     for fr in frames:
         try:
