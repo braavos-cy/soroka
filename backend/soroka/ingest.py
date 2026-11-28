@@ -19,6 +19,7 @@ from .storage import storage
 
 BOT_PLATFORMS = {"whatsapp", "telegram"}
 MAX_ZIP_FILES = 20000
+MAX_ZIP_TOTAL = 1024 ** 3  # unpacked size of one zip (held in memory while it is stored)
 _PCT = re.compile(r"%[0-9A-Fa-f]{2}")
 
 
@@ -119,8 +120,11 @@ def _ensure_folder_path(db: DB, root_id: int | None, parts: list[str]) -> int | 
     return fid
 
 
-def expand_zip(data: bytes) -> list[tuple[list[str], InFile]]:
-    out = []
+def expand_zip(data: bytes) -> tuple[list[tuple[list[str], InFile]], list[dict]]:
+    """Files in a zip with their folder path, and the entries left out (over the size limits). Sizes are taken from
+    the zip's directory before anything is unpacked (zipfile never returns more than an entry's stated size), so a
+    zip bomb is refused without inflating it."""
+    out, skipped, total = [], [], 0
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         infos = [i for i in z.infolist() if not i.is_dir()][:MAX_ZIP_FILES]
         for i in infos:
@@ -133,8 +137,12 @@ def expand_zip(data: bytes) -> list[tuple[list[str], InFile]]:
             parts = [p for p in name.replace("\\", "/").split("/") if p]
             if not parts or parts[-1].startswith(".") or "__MACOSX" in parts:
                 continue
+            if i.file_size > MAX_FILE_SIZE or total + i.file_size > MAX_ZIP_TOTAL:
+                skipped.append({"filename": parts[-1], "reason": "file_too_large"})
+                continue
+            total += i.file_size
             out.append((parts[:-1], InFile(parts[-1], z.read(i))))
-    return out
+    return out, skipped
 
 
 def ingest(db: DB, meta: IngestMeta, files: list[InFile], uploaded_by: int | None = None,
@@ -159,7 +167,13 @@ def ingest(db: DB, meta: IngestMeta, files: list[InFile], uploaded_by: int | Non
             continue
         kind, _ = sniff(f.filename, f.data)
         if kind == "zip":
-            for parts, inner in expand_zip(f.data):
+            try:
+                inner_files, too_large = expand_zip(f.data)
+            except (zipfile.BadZipFile, NotImplementedError):  # damaged, or a compression zipfile cannot read
+                skipped.append({"filename": f.filename, "reason": "unsupported_type"})
+                continue
+            skipped += too_large
+            for parts, inner in inner_files:
                 fid = _ensure_folder_path(db, folder_id, parts) if preserve_zip_structure else folder_id
                 groups.setdefault(fid, []).append(inner)
         else:
