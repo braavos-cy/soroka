@@ -10,11 +10,11 @@ from pathlib import Path
 
 from . import appsettings
 from . import models as m
-from .api.documents import purge
 from .api.uploads import cleanup_stale as cleanup_stale_uploads
 from .config import settings
 from .db import SessionLocal, now
-from .ingest import InFile, IngestMeta, IngestRejected, ingest
+from .ingest import InFile, IngestMeta, IngestRejected, ensure_folder_path, ingest
+from .purge import purge
 from .search import prune_vocabulary
 from .storage import storage
 
@@ -94,13 +94,7 @@ def watch_import_dir(db) -> None:
                 or path.stat().st_mtime > cutoff):
             continue
         rel = path.relative_to(IMPORT_DIR)
-        from .ingest import _ensure_folder_path
-        root = db.query(m.Folder).filter_by(parent_id=None, name="Import").first()
-        if root is None:
-            root = m.Folder(name="Import")
-            db.add(root)
-            db.flush()
-        fid = _ensure_folder_path(db, root.id, list(rel.parts[:-1]))
+        fid = ensure_folder_path(db, None, ["Import", *rel.parts[:-1]])
         db.commit()
         try:
             ingest(db, IngestMeta(platform="import", folder_id=fid, priority="low", forced=True,
@@ -123,7 +117,7 @@ def watch_import_dir(db) -> None:
 
 def connector_health(db) -> None:
     for acc in db.query(m.ConnectorAccount).all():
-        stale = acc.last_seen_at is None or now() - acc.last_seen_at > timedelta(minutes=3)
+        stale = acc.offline()
         bad = stale or acc.status in ("logged_out", "disconnected", "qr")
         if bad and acc.alerted_at is None:
             status = "offline" if stale else acc.status

@@ -12,7 +12,7 @@ from . import models as m
 from .db import now
 
 SAVED, REJECTED = "✅", "❌"
-BOT_PLATFORMS = {"whatsapp", "telegram"}
+BOT_PLATFORMS = m.BOT_PLATFORMS
 # A reaction the connector could not deliver in this time (offline) is dropped: no late reactions to old messages.
 TTL = timedelta(hours=1)
 # Messages older than this never get a reaction, whatever happens to their documents later.

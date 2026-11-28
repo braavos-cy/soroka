@@ -2,7 +2,6 @@
 
 Revision ID: 0004
 """
-import os
 
 import sqlalchemy as sa
 from alembic import op

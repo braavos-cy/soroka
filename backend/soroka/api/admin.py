@@ -1,7 +1,6 @@
 """Admin: users, settings, audit log, connectors, chat registration, system status, export."""
 import json
 import shutil
-from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -158,9 +157,9 @@ def audit_log(offset: int = 0, limit: int = 50, q: str = "", p: Principal = Depe
 @router.get("/connectors")
 def connectors(p: Principal = Depends(admin), db: DB = Depends(get_db)):
     out = []
-    for platform in ("whatsapp", "telegram"):
+    for platform in m.BOT_PLATFORMS:
         acc = db.query(m.ConnectorAccount).filter_by(platform=platform).one_or_none()
-        stale = acc is None or acc.last_seen_at is None or now() - acc.last_seen_at > timedelta(minutes=2)
+        stale = acc is None or acc.offline()
         out.append({"platform": platform, "status": "offline" if stale else acc.status,
                     "reported_status": acc.status if acc else None, "detail": acc.status_detail if acc else "",
                     "self_id": acc.self_id if acc else "", "self_name": acc.self_name if acc else "",
@@ -179,7 +178,7 @@ def set_private_code(platform: str, body: PrivateCodeIn, request: Request, p: Pr
                      db: DB = Depends(get_db)):
     """The secret word a person sends to the bot to activate their private chat ("" = no new activations).
     Chats activated before stay active: deactivate them in the chat list. The word itself is not logged."""
-    if platform not in ("whatsapp", "telegram"):
+    if platform not in m.BOT_PLATFORMS:
         raise HTTPException(404)
     code = " ".join(body.code.split())[:100]
     key = appsettings.private_code_key(platform)
@@ -245,8 +244,7 @@ def leave_chat(body: LeaveIn, request: Request, p: Principal = Depends(admin), d
         s = m.SeenChat(platform=r.platform, chat_id=r.chat_id, chat_name=r.chat_name)  # registered by code
         db.add(s)
     acc = db.query(m.ConnectorAccount).filter_by(platform=body.platform).one_or_none()
-    if acc is None or acc.status != "connected" or acc.last_seen_at is None \
-            or now() - acc.last_seen_at > timedelta(minutes=2):
+    if acc is None or acc.status != "connected" or acc.offline():
         raise HTTPException(409, "connector_offline")
     s.leave_requested_at = now()
     audit(db, p, "chat_leave_requested", s.chat_id, client_ip(request), platform=s.platform, name=s.chat_name)

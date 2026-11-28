@@ -17,7 +17,7 @@ from .formats import MAX_FILE_SIZE, sniff
 from .jobs import enqueue_document
 from .storage import storage
 
-BOT_PLATFORMS = {"whatsapp", "telegram"}
+BOT_PLATFORMS = m.BOT_PLATFORMS
 MAX_ZIP_FILES = 20000
 MAX_ZIP_TOTAL = 1024 ** 3  # unpacked size of one zip (held in memory while it is stored)
 _PCT = re.compile(r"%[0-9A-Fa-f]{2}")
@@ -101,7 +101,7 @@ def _resolve_destination(db: DB, meta: IngestMeta) -> tuple[int | None, list[int
     return folder_id, [t for t in dict.fromkeys(tag_ids) if t in valid_tags]
 
 
-def _ensure_folder_path(db: DB, root_id: int | None, parts: list[str]) -> int | None:
+def ensure_folder_path(db: DB, root_id: int | None, parts: list[str]) -> int | None:
     fid = root_id
     for name in parts:
         name = name.strip()[:300]
@@ -173,7 +173,7 @@ def ingest(db: DB, meta: IngestMeta, files: list[InFile], uploaded_by: int | Non
                 continue
             skipped += too_large
             for parts, inner in inner_files:
-                fid = _ensure_folder_path(db, folder_id, parts) if preserve_zip_structure else folder_id
+                fid = ensure_folder_path(db, folder_id, parts) if preserve_zip_structure else folder_id
                 groups.setdefault(fid, []).append(inner)
         else:
             groups.setdefault(folder_id, []).append(f)

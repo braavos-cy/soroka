@@ -85,6 +85,12 @@ class Setting(Base):
 
 
 # ---------------------------------------------------------------- connectors
+BOT_PLATFORMS = ("whatsapp", "telegram")
+# a connector that has not reported for this long is offline (admin UI, leave requests, alert e-mail);
+# it reports every 20 s
+CONNECTOR_STALE = timedelta(minutes=2)
+
+
 class ConnectorAccount(Base):
     __tablename__ = "connector_account"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -97,6 +103,9 @@ class ConnectorAccount(Base):
     last_seen_at: Mapped[datetime | None] = ts()
     pending_command: Mapped[str | None] = mapped_column(String(30))  # logout
     alerted_at: Mapped[datetime | None] = ts()
+
+    def offline(self) -> bool:
+        return self.last_seen_at is None or now() - self.last_seen_at > CONNECTOR_STALE
 
 
 class SeenChat(Base):
