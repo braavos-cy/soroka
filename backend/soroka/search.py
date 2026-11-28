@@ -130,6 +130,20 @@ def index_document(db: DB, doc: m.Document) -> None:
                    {"w": list(words)})
 
 
+def prune_vocabulary(db: DB) -> int:
+    """Drop the typo-tolerance words no document contains any more (deleted or edited documents) and add any
+    missing; index_document only ever adds. The words are gathered first, so ingests are not held up. Commits.
+    Returns how many words were dropped."""
+    db.execute(text("CREATE TEMP TABLE vocab_now ON COMMIT DROP AS "
+                    "SELECT DISTINCT lower(w) AS word FROM document, regexp_split_to_table(search_text, :sep) w "
+                    "WHERE length(w) BETWEEN 3 AND 40 AND w !~ '^[0-9]+$'"), {"sep": f"[^{_W}]+"})
+    db.execute(text("CREATE INDEX ON vocab_now (word)"))
+    gone = db.execute(text("DELETE FROM search_word s WHERE NOT EXISTS (SELECT 1 FROM vocab_now v WHERE v.word = s.word)")).rowcount
+    db.execute(text("INSERT INTO search_word(word) SELECT word FROM vocab_now ON CONFLICT DO NOTHING"))
+    db.commit()
+    return gone
+
+
 def current_page_ids(db: DB, doc: m.Document) -> list[int]:
     if not doc.current_version_id:
         return []

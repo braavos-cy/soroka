@@ -15,6 +15,7 @@ from .api.uploads import cleanup_stale as cleanup_stale_uploads
 from .config import settings
 from .db import SessionLocal, now
 from .ingest import InFile, IngestMeta, IngestRejected, ingest
+from .search import prune_vocabulary
 from .storage import storage
 
 log = logging.getLogger("soroka.scheduler")
@@ -139,7 +140,7 @@ def connector_health(db) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    last_retention = 0.0
+    last_retention = last_vocabulary = 0.0
     while True:
         db = SessionLocal()
         try:
@@ -152,6 +153,9 @@ def main() -> None:
                 if n := cleanup_tmp():
                     log.info("removed %d leftover temporary files", n)
                 last_retention = time.time()
+            if time.time() - last_vocabulary > 24 * 3600:
+                last_vocabulary = time.time()
+                log.info("search vocabulary: %d words no document has any more removed", prune_vocabulary(db))
         except Exception:  # noqa: BLE001
             db.rollback()
             log.exception("scheduler tick failed")
