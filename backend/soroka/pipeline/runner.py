@@ -735,7 +735,7 @@ def finalize_document(document_id: int) -> None:
         doc.needs_review = any(p.tier == "low" and not p.reviewed for p in pages)
         errors = [p for p in pages if p.status == "error"]
 
-        forced = bool(doc.ingest_event and doc.ingest_event.forced)
+        forced = _forced(doc)
         accept = [("non_document" if _marked_non_document(db, p) else
                    ((p.stages or {}).get("acceptance", {}).get("info", {}) or {}).get("value")) for p in pages
                   if p.kind == "image"]
@@ -918,7 +918,6 @@ def process_document(document_id: int) -> None:
             if doc.current_version_id is None:
                 split_document(db, doc)
             v = db.get(m.DocumentVersion, doc.current_version_id)
-            forced = bool(doc.ingest_event and doc.ingest_event.forced)
             db.execute(sa_text("SELECT id FROM document WHERE id = :i FOR UPDATE"), {"i": doc.id})
             db.refresh(doc)
             if halted(doc):  # trashed / rejected while splitting
@@ -934,7 +933,7 @@ def process_document(document_id: int) -> None:
             for i, p in enumerate(todo):
                 # a long document should not hold up live ingest: beyond the first pages it goes to the backlog
                 prio = doc.queue if i < 4 else "low"
-                enqueue_page(p.id, "quality", prio, forced=forced)
+                enqueue_page(p.id, "quality", prio)
         except Exception as e:  # noqa: BLE001
             db.rollback()
             log.exception("document %s failed", document_id)
@@ -949,7 +948,14 @@ def process_document(document_id: int) -> None:
     finalize_document(document_id)
 
 
+def _forced(doc: m.Document) -> bool:
+    """Saved whatever it looks like: a bot mention, a private chat, an import, a rescue from Rejected."""
+    return bool(doc.ingest_event and doc.ingest_event.forced)
+
+
 def process_page_job(page_id: int, from_stage: str, forced: bool = False) -> None:
+    """`forced`: only from jobs queued by older versions; it is read from the page's documents now (re-runs and edits
+    queued the page without it, so a force-saved page was judged, and re-cropped, like any other)."""
     db = SessionLocal()
     try:
         p = db.get(m.Page, page_id)
@@ -966,7 +972,7 @@ def process_page_job(page_id: int, from_stage: str, forced: bool = False) -> Non
                 p.status = "excluded"
                 db.commit()
         else:
-            process_page(db, p, from_stage, forced)
+            process_page(db, p, from_stage, forced or any(_forced(d) for d in docs))
         doc_ids = [d.id for d in docs]
     finally:
         db.close()
