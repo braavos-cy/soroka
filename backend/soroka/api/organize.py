@@ -8,6 +8,7 @@ from .. import appsettings
 from .. import models as m
 from ..db import get_db, now
 from ..deps import Principal, audit, client_ip, ui_user
+from ..search import index_document
 
 router = APIRouter(prefix="/api", tags=["organize"])
 
@@ -153,6 +154,25 @@ class TagPatch(BaseModel):
     color: str | None = None
 
 
+def _tagged_doc_ids(db: DB, tag_ids: list[int]) -> list[int]:
+    return [d for (d,) in db.query(m.DocumentTag.document_id).filter(m.DocumentTag.tag_id.in_(tag_ids or [-1]))
+            .distinct().all()]
+
+
+def _reindex(db: DB, doc_ids: list[int]) -> None:
+    """Tag names are part of the search index: documents whose tags changed are indexed again. Caller commits."""
+    db.flush()
+    for d in db.query(m.Document).filter(m.Document.id.in_(doc_ids or [-1])).populate_existing().all():
+        index_document(db, d)
+
+
+def _chats_retag(db: DB, mapping: dict[int, int | None]) -> None:
+    """Chat registrations name tags by id: merged tags point at the target, deleted ones are dropped."""
+    for r in db.query(m.RegisteredChat).all():
+        if any(t in mapping for t in r.tag_ids or []):
+            r.tag_ids = list(dict.fromkeys(mapping.get(t, t) for t in r.tag_ids if mapping.get(t, t) is not None))
+
+
 @router.patch("/tags/{tid}")
 def update_tag(tid: int, body: TagPatch, request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     t = db.get(m.Tag, tid)
@@ -162,17 +182,21 @@ def update_tag(tid: int, body: TagPatch, request: Request, p: Principal = Depend
         new = _clean_tag(body.name)
         if not new:
             raise HTTPException(400, "name_required")
-        _check_tag_len(db, new)
-        old_name = t.name
-        for child in db.query(m.Tag).filter(m.Tag.name.startswith(old_name + "/")).all():
-            _check_tag_len(db, new + child.name[len(old_name):])
-        if db.query(m.Tag).filter(func.lower(m.Tag.name) == new.lower(), m.Tag.id != tid).first():
-            raise HTTPException(409, "tag_exists")
         old = t.name
-        t.name = new
-        # rename children of a hierarchical tag too: finance/* -> money/*
-        for child in db.query(m.Tag).filter(m.Tag.name.startswith(old + "/")).all():
-            child.name = new + child.name[len(old):]
+        # children of a hierarchical tag are renamed with it: finance/* -> money/*
+        children = db.query(m.Tag).filter(m.Tag.name.startswith(old + "/", autoescape=True)).all()
+        renamed = {t.id: new, **{ch.id: new + ch.name[len(old):] for ch in children}}
+        for name in renamed.values():
+            _check_tag_len(db, name)
+        taken = db.query(m.Tag).filter(func.lower(m.Tag.name).in_([n.lower() for n in renamed.values()]),
+                                       m.Tag.id.not_in(list(renamed))).first()
+        if taken:
+            raise HTTPException(409, "tag_exists")
+        if new != old:
+            t.name = new
+            for ch in children:
+                ch.name = renamed[ch.id]
+            _reindex(db, _tagged_doc_ids(db, list(renamed)))
     if body.color is not None:
         t.color = body.color[:20]
     audit(db, p, "tag_updated", tid, client_ip(request), name=t.name)
@@ -190,10 +214,13 @@ def merge_tags(body: MergeIn, request: Request, p: Principal = Depends(ui_user),
     if db.get(m.Tag, body.target_id) is None:
         raise HTTPException(404)
     src = [s for s in body.source_ids if s != body.target_id]
+    docs = _tagged_doc_ids(db, src)
     db.execute(text("""INSERT INTO document_tag(document_id, tag_id)
                        SELECT document_id, :t FROM document_tag WHERE tag_id = ANY(:s)
                        ON CONFLICT DO NOTHING"""), {"t": body.target_id, "s": src})
     db.query(m.Tag).filter(m.Tag.id.in_(src)).delete(synchronize_session=False)
+    _chats_retag(db, {s: body.target_id for s in src})
+    _reindex(db, docs)
     audit(db, p, "tags_merged", body.target_id, client_ip(request), sources=src)
     db.commit()
     return {"ok": True}
@@ -204,7 +231,10 @@ def delete_tag(tid: int, request: Request, p: Principal = Depends(ui_user), db: 
     t = db.get(m.Tag, tid)
     if t is None:
         raise HTTPException(404)
+    docs = _tagged_doc_ids(db, [tid])
     db.delete(t)
+    _chats_retag(db, {tid: None})
+    _reindex(db, docs)
     audit(db, p, "tag_deleted", tid, client_ip(request), name=t.name)
     db.commit()
     return {"ok": True}
