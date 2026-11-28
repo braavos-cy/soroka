@@ -1,12 +1,14 @@
 """Documents, pages, recipes/editor, review queue, trash, rejected, downloads."""
-import io
 import os
+import tempfile
 import zipfile
 from datetime import datetime, timedelta
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 from sqlalchemy import Boolean, Integer, and_, case, cast, exists, func, literal_column, not_, or_, select, text, true
 from sqlalchemy.orm import Session as DB
 
@@ -623,17 +625,12 @@ def download(doc_id: int, kind: str = "pdf", inline: bool = False, p: Principal 
         return _file_response(d.pdf_key, name + ".pdf", "application/pdf", inline)
     if kind == "text":
         return Response(d.content or "", media_type="text/plain; charset=utf-8",
-                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{_q(name)}.txt"})
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.txt"})
     if kind == "original":
         files = db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all()
         if len(files) == 1:
             return _file_response(files[0].blob_key, files[0].filename, files[0].mime)
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            for f in files:
-                z.writestr(f"{f.id}_{f.filename}", storage().get(f.blob_key))
-        return Response(buf.getvalue(), media_type="application/zip",
-                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{_q(name)}.zip"})
+        return zip_response([(f"{f.id}_{f.filename}", f.blob_key) for f in files], name + ".zip")
     raise HTTPException(400, "bad_kind")
 
 
@@ -644,24 +641,54 @@ class ZipIn(BaseModel):
 
 @router.post("/documents/download-zip")
 def download_zip(body: ZipIn, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for d in db.query(m.Document).filter(m.Document.id.in_(body.ids or [-1])).all():
-            name = f"{d.id}_{_safe_name(d.title)}"
-            if body.kind == "pdf" and d.pdf_key:
-                z.writestr(name + ".pdf", storage().get(d.pdf_key))
-            elif body.kind == "text":
-                z.writestr(name + ".txt", d.content or "")
-            elif body.kind == "original":
-                for f in db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all():
-                    z.writestr(f"{name}/{f.filename}", storage().get(f.blob_key))
-    return Response(buf.getvalue(), media_type="application/zip",
-                    headers={"Content-Disposition": "attachment; filename=documents.zip"})
+    entries: list[tuple[str, str | bytes]] = []
+    for d in db.query(m.Document).filter(m.Document.id.in_(body.ids or [-1])).all():
+        name = f"{d.id}_{_safe_name(d.title)}"
+        if body.kind == "pdf" and d.pdf_key:
+            entries.append((name + ".pdf", d.pdf_key))
+        elif body.kind == "text":
+            entries.append((name + ".txt", (d.content or "").encode()))
+        elif body.kind == "original":
+            files = db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all()
+            entries += [(f"{name}/{f.filename}", f.blob_key) for f in files]
+    return zip_response(entries, "documents.zip")
 
 
-def _q(s: str) -> str:
-    from urllib.parse import quote
-    return quote(s)
+# already compressed: stored in a zip as they are (deflating them again only costs time)
+_PACKED = {".pdf", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".avif", ".zip", ".gz", ".docx",
+           ".xlsx", ".pptx", ".odt", ".ods", ".odp"}
+
+
+def zip_response(entries: list[tuple[str, str | bytes]], filename: str) -> FileResponse:
+    """A zip download of (name in the zip, storage key or the bytes themselves). Written to a temporary file in the
+    data volume, file by file (the whole zip used to be built in memory, every file read in whole); deleted once
+    sent. Names that repeat get " (2)", " (3)" ..."""
+    tmp_dir = storage().root / "tmp"
+    tmp_dir.mkdir(exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=tmp_dir, suffix=".zip")
+    try:
+        with os.fdopen(fd, "wb") as out, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            used: set[str] = set()
+            for arcname, src in entries:
+                arcname = _unique_name(arcname, used)
+                kind = zipfile.ZIP_STORED if os.path.splitext(arcname)[1].lower() in _PACKED else zipfile.ZIP_DEFLATED
+                if isinstance(src, bytes):
+                    z.writestr(arcname, src, compress_type=kind)
+                elif storage().exists(src):
+                    z.write(storage().path(src), arcname, compress_type=kind)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return FileResponse(tmp, media_type="application/zip", filename=filename, background=BackgroundTask(os.unlink, tmp))
+
+
+def _unique_name(name: str, used: set[str]) -> str:
+    stem, ext = os.path.splitext(name)
+    out, n = name, 2
+    while out.lower() in used:
+        out, n = f"{stem} ({n}){ext}", n + 1
+    used.add(out.lower())
+    return out
 
 
 # ---------------------------------------------------------------- pages

@@ -69,6 +69,19 @@ def retention(db) -> None:
         db.commit()
 
 
+def cleanup_tmp(max_age: float = 24 * 3600) -> int:
+    """Zip downloads are written to DATA_DIR/tmp and deleted once sent; this removes any an API restart left behind."""
+    n, cutoff = 0, time.time() - max_age
+    for f in (Path(settings().data_dir) / "tmp").glob("*"):
+        try:
+            if f.stat().st_mtime < cutoff:
+                f.unlink()
+                n += 1
+        except FileNotFoundError:
+            pass
+    return n
+
+
 def watch_import_dir(db) -> None:
     """Files dropped into DATA_DIR/import/<sub/folders> are imported with low priority, structure preserved."""
     IMPORT_DIR.mkdir(parents=True, exist_ok=True)
@@ -136,6 +149,8 @@ def main() -> None:
                 retention(db)
                 if n := cleanup_stale_uploads():
                     log.info("removed %d abandoned upload sessions", n)
+                if n := cleanup_tmp():
+                    log.info("removed %d leftover temporary files", n)
                 last_retention = time.time()
         except Exception:  # noqa: BLE001
             db.rollback()

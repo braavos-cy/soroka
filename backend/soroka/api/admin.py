@@ -1,12 +1,9 @@
 """Admin: users, settings, audit log, connectors, chat registration, system status, export."""
-import io
 import json
 import shutil
-import zipfile
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import Text, cast, func, or_
 from sqlalchemy.orm import Session as DB
@@ -19,6 +16,7 @@ from ..jobs import queue_lengths
 from ..security import check_password_policy, hash_password
 from ..storage import storage
 from .auth import user_out
+from .documents import zip_response
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -341,11 +339,8 @@ def export(request: Request, p: Principal = Depends(admin_reauth), db: DB = Depe
                                                        "sender_name": ev.sender_name, "caption": ev.caption,
                                                        "context": ev.context, "extra": ev.extra}})
     folders = [{"id": f.id, "parent_id": f.parent_id, "name": f.name} for f in db.query(m.Folder).all()]
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("documents.json", json.dumps(docs, ensure_ascii=False, indent=1))
-        z.writestr("folders.json", json.dumps(folders, ensure_ascii=False, indent=1))
     audit(db, p, "data_exported", "", client_ip(request), documents=len(docs))
     db.commit()
-    return Response(buf.getvalue(), media_type="application/zip",
-                    headers={"Content-Disposition": "attachment; filename=soroka-export.zip"})
+    return zip_response([("documents.json", json.dumps(docs, ensure_ascii=False, indent=1).encode()),
+                         ("folders.json", json.dumps(folders, ensure_ascii=False, indent=1).encode())],
+                        "soroka-export.zip")
