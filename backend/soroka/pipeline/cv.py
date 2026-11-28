@@ -604,17 +604,34 @@ def detect_boundary(img: np.ndarray) -> tuple[list[Candidate], Candidate, str, d
     small, s = downscale(img, 1000)
     g = gray(small)
     lab = _paper_view(small)
+    grad = _colour_gradient(lab)
+    # ink: thin dark strokes (text, rules), found as the difference between the text-free view and the photo
+    ink = ((lab[..., 0] - cv2.cvtColor(small, cv2.COLOR_BGR2LAB)[..., 0].astype(np.float32)) > 40).astype(np.float32)
+    cands = _scored_quads(_detected_quads(small, g, lab), lab, grad, ink, s)
+    flat = _looks_flat_scan(small)
+    if flat > 0.7:
+        _penalize_ink_outside(cands, ink, s)
+    cands.append(_full_frame(img, cands, flat))
+    if flat > 0.7 and (bb := _blank_border_candidate(img, ink, s)) is not None:
+        cands.append(bb)
+    chosen = max(cands, key=lambda c: c.score)
+    tier, margin = _boundary_tier(cands, chosen)
+    signals = {"flat_scan": round(flat, 2), "margin": round(margin, 3), "n_candidates": len(cands)}
+    return cands, chosen, tier, signals
+
+
+def _colour_gradient(lab: np.ndarray) -> np.ndarray:
+    """Strongest edge over the three LAB channels at every pixel."""
     gl = cv2.GaussianBlur(lab, (3, 3), 0)
-    grad = np.zeros(g.shape, np.float32)
+    grad = np.zeros(lab.shape[:2], np.float32)
     for ch in range(3):
         grad = np.maximum(grad, cv2.magnitude(cv2.Sobel(gl[..., ch], cv2.CV_32F, 1, 0),
                                               cv2.Sobel(gl[..., ch], cv2.CV_32F, 0, 1)) / 4)
-    # ink: thin dark strokes (text, rules), found as the difference between the text-free view and the photo
-    ink = (lab[..., 0] - cv2.cvtColor(small, cv2.COLOR_BGR2LAB)[..., 0].astype(np.float32)) > 40
-    ink = ink.astype(np.float32)
-    H, W = img.shape[:2]
-    full = np.array([[0, 0], [W - 1, 0], [W - 1, H - 1], [0, H - 1]], dtype=np.float32)
+    return grad
 
+
+def _detected_quads(small: np.ndarray, g: np.ndarray, lab: np.ndarray) -> list[tuple[str, np.ndarray]]:
+    """(detector, quad) from every detector except the Hough lines, near-duplicates dropped."""
     raw: list[tuple[str, np.ndarray]] = []
     for name, fn in (("contour_canny", lambda: [x for x in [_quad_canny(g)] if x is not None]),
                      ("contour_threshold", lambda: [x for x in [_quad_threshold(g)] if x is not None]),
@@ -626,60 +643,69 @@ def detect_boundary(img: np.ndarray) -> tuple[list[Candidate], Candidate, str, d
             if any(quad_iou(q, r) > 0.985 for _, r in raw):  # duplicate
                 continue
             raw.append((name, q))
+    return raw
 
-    cands: list[Candidate] = []
-    scored = []
-    for name, q in raw:
-        sc, sig = _score_page_quad(q, lab, grad, ink)
-        scored.append((name, q, sc, sig))
+
+def _scored_quads(raw: list[tuple[str, np.ndarray]], lab: np.ndarray, grad: np.ndarray, ink: np.ndarray,
+                  s: float) -> list[Candidate]:
+    """Every detected quad scored on the boundary evidence, plus the 3 best Hough-line quads not found already;
+    quads that independent detectors agree on get a small boost. Quads back in full-resolution coords (1 / s)."""
+    scored = [(name, q, *_score_page_quad(q, lab, grad, ink)) for name, q in raw]
     hough = sorted(((q, *_score_page_quad(q, lab, grad, ink)) for q in _quads_hough(lab)), key=lambda x: -x[1])
     for q, sc, sig in hough[:3]:
         if not any(quad_iou(q, r) > 0.985 for _, r, _, _ in scored):
             scored.append(("hough_lines", q, sc, sig))
-    # agreement between independent detectors -> small boost
+    cands = []
     for i, (name, q, sc, sig) in enumerate(scored):
         agree = sorted({n for j, (n, r, _, _) in enumerate(scored) if j != i and n != name and quad_iou(q, r) > 0.92})
         sig["agree_with"] = agree
         sc = min(1.0, sc + 0.05 * min(2, len(agree)))
         cands.append(Candidate(name, {"quad": (q / s).round(1).tolist()}, round(sc, 3), sig))
+    return cands
 
-    flat = _looks_flat_scan(small)
-    if flat > 0.7:
-        # a scan: a rectangle with text outside it is something on the page (a printed photo, a table, a picture
-        # with its caption), not the page itself; around a page lying on a light desk there is only desk
-        for c in cands:
-            if c.signals["area"] < 0.97:
-                out = _ink_outside(np.array(c.value["quad"], np.float32) * s, ink)
-                c.signals["ink_outside"] = round(out, 4)
-                if out >= INK_OUTSIDE_PAGE:
-                    c.score = round(c.score * 0.5, 3)
+
+def _penalize_ink_outside(cands: list[Candidate], ink: np.ndarray, s: float) -> None:
+    """A scan: a rectangle with text outside it is something on the page (a printed photo, a table, a picture with
+    its caption), not the page itself; around a page lying on a light desk there is only desk."""
+    for c in cands:
+        if c.signals["area"] < 0.97:
+            out = _ink_outside(np.array(c.value["quad"], np.float32) * s, ink)
+            c.signals["ink_outside"] = round(out, 4)
+            if out >= INK_OUTSIDE_PAGE:
+                c.score = round(c.score * 0.5, 3)
+
+
+def _full_frame(img: np.ndarray, cands: list[Candidate], flat: float) -> Candidate:
+    """The whole picture: a scan / already-cropped page, or nothing convincing found (a light desk also has light,
+    uniform borders: a quad with clear contrast on >= 3 sides still wins)."""
+    H, W = img.shape[:2]
+    full = np.array([[0, 0], [W - 1, 0], [W - 1, H - 1], [0, H - 1]], dtype=np.float32)
     best_quad = max((c.score for c in cands if c.signals["area"] < 0.97), default=0.0)
-    # full frame: a scan / already-cropped page, or nothing convincing found
-    # (a light desk also has light, uniform borders: a quad with clear contrast on >= 3 sides still wins)
     clear = max((c.signals["inout_contrast"] for c in cands if c.signals["area"] < 0.97), default=0.0)
     ff_score = (0.8 if clear < 0.7 else 0.7) if flat > 0.7 else (0.62 if best_quad < 0.6 else 0.3)
-    cands.append(Candidate("full_frame", {"quad": full.round(1).tolist()}, ff_score, {"flat_scan": round(flat, 2)}))
+    return Candidate("full_frame", {"quad": full.round(1).tolist()}, ff_score, {"flat_scan": round(flat, 2)})
 
-    # a small sheet on the scanner glass, surrounded by the scanner's pure-white fill: beats the full frame
-    if flat > 0.7:
-        bb = _quad_blank_border(img)
-        if bb is not None:
-            bb[1]["ink_outside"] = round(_ink_outside(bb[0] * s, ink), 4)
-        if bb is not None and bb[1]["ink_outside"] < INK_OUTSIDE_PAGE:  # text outside: a picture on the page
-            cands.append(Candidate("blank_border", {"quad": bb[0].round(1).tolist()}, 0.88, bb[1]))
 
-    chosen = max(cands, key=lambda c: c.score)
+def _blank_border_candidate(img: np.ndarray, ink: np.ndarray, s: float) -> Candidate | None:
+    """A small sheet on the scanner glass, surrounded by the scanner's pure-white fill: beats the full frame (not
+    when there is text outside it: then it is a picture on the page)."""
+    bb = _quad_blank_border(img)
+    if bb is None:
+        return None
+    bb[1]["ink_outside"] = round(_ink_outside(bb[0] * s, ink), 4)
+    if bb[1]["ink_outside"] >= INK_OUTSIDE_PAGE:
+        return None
+    return Candidate("blank_border", {"quad": bb[0].round(1).tolist()}, 0.88, bb[1])
+
+
+def _boundary_tier(cands: list[Candidate], chosen: Candidate) -> tuple[str, float]:
+    """How sure the choice is (tier) and its lead over the next candidate."""
     best_other = sorted((c.score for c in cands if c is not chosen), reverse=True)
     margin = chosen.score - (best_other[0] if best_other else 0)
     agreeing = len(chosen.signals.get("agree_with", []))
     if chosen.score >= 0.75 and (margin > 0.1 or agreeing or chosen.method in ("full_frame", "blank_border")):
-        tier = "high"
-    elif chosen.score >= 0.55:
-        tier = "medium"
-    else:
-        tier = "low"
-    signals = {"flat_scan": round(flat, 2), "margin": round(margin, 3), "n_candidates": len(cands)}
-    return cands, chosen, tier, signals
+        return "high", margin
+    return ("medium" if chosen.score >= 0.55 else "low"), margin
 
 
 def warp(img: np.ndarray, quad: list) -> np.ndarray:
