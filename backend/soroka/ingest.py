@@ -191,16 +191,19 @@ def ingest(db: DB, meta: IngestMeta, files: list[InFile], uploaded_by: int | Non
             if kind in ("unsupported", "zip"):
                 skipped.append({"filename": f.filename, "reason": "unsupported_type"})
                 continue
+            filename = decode_name(os.path.basename(f.filename))[:500]
             key, sha = storage().put_original(f.data)
             dup = _find_duplicate(db, sha)
-            fo = m.FileOriginal(ingest_event_id=ev.id, blob_key=key, sha256=sha, mime=mime,
-                                filename=decode_name(os.path.basename(f.filename))[:500], size=len(f.data))
-            db.add(fo)
-            db.flush()
             if (dup is not None or sha in seen_sha) and not meta.combine:
-                duplicates.append({"filename": fo.filename, "document_id": dup})
+                # already stored (the blob too: same content, same key): no file row that nothing would ever use
+                # (it also kept the blob from being deleted with the document it duplicates)
+                duplicates.append({"filename": filename, "document_id": dup})
                 continue
             seen_sha.add(sha)
+            fo = m.FileOriginal(ingest_event_id=ev.id, blob_key=key, sha256=sha, mime=mime, filename=filename,
+                                size=len(f.data))
+            db.add(fo)
+            db.flush()
             stored.append(fo)
         batches = [stored] if (meta.combine and stored) else [[s] for s in stored]
         for batch in batches:
