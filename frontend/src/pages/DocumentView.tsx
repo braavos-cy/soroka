@@ -684,6 +684,11 @@ function stageWhy(t: (k: string) => string, s: string, d: any): string[] {
     case 'quality':
       return (i.flags || []).map((f: string) => w(f, Math.min(i.width || 0, i.height || 0)))
     case 'acceptance':
+      // the document classifier (pipeline/docclass.py); OCR text only settles the cases it is unsure of
+      if (d.method === 'docclass_v1' || d.method === 'docclass_v1_ocr') {
+        if (d.tier === 'medium' && i.real_words != null) return [w('accept_by_text', i.real_words)]
+        return [w('accept_model_unsure', pct(i.model_prob ?? 0))]
+      }
       if (d.method === 'heuristic_v2_ocr') {
         if (d.tier === 'medium') return [w('accept_by_look', i.real_words)]
         return [i.real_words <= 2 ? w('accept_unreadable') : w('accept_few_words', i.real_words)]

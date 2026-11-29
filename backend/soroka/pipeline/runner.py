@@ -30,6 +30,7 @@ from ..jobs import enqueue_document, enqueue_page
 from ..search import index_document
 from ..storage import storage
 from . import cv as C
+from . import docclass as D
 from . import ocr as O
 from . import pagemodel as PM
 from .recipe import STAGES, add_version, normalize, stage_index
@@ -363,7 +364,7 @@ def _process_image_page(db, page: m.Page, run: PageRun, forced: bool, rescue: li
         q = C.quality(orig, page=flat)
         run.record("quality", "done", q.pop("tier"), "classic", **q)
     _record_flatten(run, flat)
-    _acceptance_stage(db, run, flat, boundary_score, forced)  # 2.
+    _acceptance_stage(db, run, orig, flat, boundary_score, forced)  # 2.
     img = _deskew_stage(run, _orientation_stage(run, flat))  # 5., 7.
     clean = _cleanup_stage(run, img)  # 8.
     result = _ocr_and_outputs(db, page, run, clean)  # 9-12: OCR, layout, outputs
@@ -372,7 +373,11 @@ def _process_image_page(db, page: m.Page, run: PageRun, forced: bool, rescue: li
     # 2b. acceptance, final decision with OCR evidence (§4): the pre-OCR heuristic only sees blobs and colours;
     # a page on which OCR finds no real words is not a document, whatever its shape or colour.
     if run.auto("acceptance") and not forced:
-        if result.get("real_words", 0) <= 2 and run.auto("crop"):
+        # no text inside the crop: maybe the wrong boundary, try the next one. Not when the classifier is sure the
+        # photo is a document: an empty passport or form page has no text, and its crop is not the problem.
+        acc = run.stages.get("acceptance", {}).get("info", {})
+        sure_doc = acc.get("model_prob", 0.0) >= appsettings.get(db, "accept_doc_threshold")
+        if result.get("real_words", 0) <= 2 and run.auto("crop") and not sure_doc:
             alts = _rescue_candidates(run, rec["crop"]["quad"]) if rescue is None else rescue[1:]
             if alts:
                 return _process_image_page(db, page, run, forced, rescue=alts)
@@ -462,14 +467,20 @@ def _record_flatten(run: PageRun, flat: np.ndarray) -> None:
                model=d["model"], shading=d["shading"], mesh_edited=d["mesh_edited"])
 
 
-def _acceptance_stage(db, run: PageRun, img: np.ndarray, boundary_score: float, forced: bool) -> None:
-    """2. acceptance (§4), first estimate: text / colour signals measured on the cropped page, not the background
-    (decided with the OCR result at the end: _acceptance_with_ocr)."""
+def _acceptance_stage(db, run: PageRun, orig: np.ndarray, img: np.ndarray, boundary_score: float,
+                      forced: bool) -> None:
+    """2. acceptance (§4): the document classifier on the whole photo (docclass: an empty passport page is a
+    document, a meme or a website screenshot is not, whatever their text); without its model, the earlier text /
+    colour heuristic on the cropped page. OCR evidence is added at the end (_acceptance_with_ocr)."""
     rec = run.recipe
     if not run.auto("acceptance"):
         _manual(run, "acceptance", value=rec["acceptance"]["value"])
         return
-    sig = C.acceptance_signals(img, boundary_score)
+    if D.available():
+        p = D.probability(orig)
+        method, sig = "docclass_v1", {"score": round(p, 4), "model_prob": round(p, 4), "model": D.version()}
+    else:
+        method, sig = "heuristic_v1", C.acceptance_signals(img, boundary_score)
     if forced or sig["score"] >= appsettings.get(db, "accept_doc_threshold"):
         val, tier = "document", "high"
     elif sig["score"] >= appsettings.get(db, "accept_reject_threshold"):
@@ -478,8 +489,8 @@ def _acceptance_stage(db, run: PageRun, img: np.ndarray, boundary_score: float, 
         val, tier = "non_document", "high"
     rec["acceptance"]["value"] = val
     run.set_auto_value("acceptance", val)
-    run.record("acceptance", "done", tier, "heuristic_v1", value=val, forced=forced, **sig)
-    run.candidates("acceptance", [C.Candidate("heuristic_v1", {"value": val}, sig["score"], sig)], None)
+    run.record("acceptance", "done", tier, method, value=val, forced=forced, **sig)
+    run.candidates("acceptance", [C.Candidate(method, {"value": val}, sig["score"], sig)], None)
 
 
 def _orientation_stage(run: PageRun, img: np.ndarray) -> np.ndarray:
@@ -597,6 +608,18 @@ def _acceptance_with_ocr(db, run: PageRun, result: dict, white: float = 0.0) -> 
     prior = float(info.get("score", 0.0))
     doc_t = appsettings.get(db, "accept_doc_threshold")
     n = result.get("real_words", O.real_words(result.get("words", [])))
+    if "model_prob" in info:
+        # the classifier decides: an empty passport or form page has no words, a meme or a website screenshot
+        # plenty. Only where it is unsure does readable text tip the balance (a sheet of text is a document).
+        val = run.recipe["acceptance"]["value"]
+        tier = st.get("tier") or "low"
+        if val == "uncertain" and n >= 10:
+            val, tier = "document", "medium"
+        info.update({"value": val, "real_words": n, "paper_white": round(white, 3)})
+        run.recipe["acceptance"]["value"] = val
+        run.set_auto_value("acceptance", val)
+        run.record("acceptance", "done", tier, "docclass_v1_ocr", **info)
+        return
     # a white, colourless sheet with real words on it is a document even with very little text (an almost blank
     # page with just "Page 2"); a colourful picture with a word or two (a brand name on a cup) is not
     white_page = white >= WHITE_PAGE and info.get("colorfulness", 1.0) <= WHITE_PAGE_COLOUR
