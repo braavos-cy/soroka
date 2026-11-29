@@ -3,6 +3,7 @@
 process_document: split sources into pages (stage 0), run every page, finalize.
 process_page:     run stages from `from_stage` on, keeping manual recipe values; render outputs.
 finalize_document: aggregate text/tier, acceptance outcome, combined searchable PDF, search index."""
+import contextlib
 import io
 import json
 import logging
@@ -855,18 +856,23 @@ def _store_outputs(run: PageRun, page: m.Page, img: np.ndarray, pdf: bytes, stru
 # ---------------------------------------------------------------- document level
 def build_document_pdf(db, doc: m.Document) -> None:
     v = db.get(m.DocumentVersion, doc.current_version_id)
-    out = pikepdf.new()
-    for pid in v.page_ids:
-        p = db.get(m.Page, pid)
-        if p and p.pdf_key and storage().exists(p.pdf_key):
-            src = pikepdf.open(io.BytesIO(storage().get(p.pdf_key)))
-            out.pages.extend(src.pages)
-    if len(out.pages) == 0:  # no page has a PDF (any more): no document PDF, not the previous version's
+    buf = io.BytesIO()
+    # the page PDFs stay open until the document PDF is saved (their pages are copied then), and are closed after:
+    # left open, every finalize of a long document kept all its page PDFs in the worker's memory
+    with contextlib.ExitStack() as stack:
+        out = stack.enter_context(pikepdf.new())
+        for pid in v.page_ids:
+            p = db.get(m.Page, pid)
+            if p and p.pdf_key and storage().exists(p.pdf_key):
+                src = stack.enter_context(pikepdf.open(io.BytesIO(storage().get(p.pdf_key))))
+                out.pages.extend(src.pages)
+        empty = len(out.pages) == 0
+        if not empty:
+            out.save(buf)
+    if empty:  # no page has a PDF (any more): no document PDF, not the previous version's
         storage().delete(doc.pdf_key)
         doc.pdf_key = None
         return
-    buf = io.BytesIO()
-    out.save(buf)
     old = doc.pdf_key
     doc.pdf_key = storage().put(f"documents/{doc.id}/doc-{secrets.token_hex(4)}.pdf", buf.getvalue())
     if old and old != doc.pdf_key:

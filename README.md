@@ -62,7 +62,7 @@ docker compose --profile security up -d
 * API docs (OpenAPI): `/api/docs` — only when `API_DOCS=true` in `.env` (always on in the dev server)
 * First login: `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` → you must set a new password and enrol TOTP.
 
-Services: `db` (Postgres), `redis`, `api` (FastAPI), `worker` ×2 (RQ: queues high > default > low),
+Services: `db` (Postgres), `redis`, `api` (FastAPI), `worker` ×4 (RQ: queues high > default > low),
 `scheduler` (retention, import folder, connector alerts), `whatsapp` (connector), `web` (Caddy: TLS + UI).
 
 ### WhatsApp connector
@@ -88,8 +88,11 @@ protocol automatically and cannot be disabled.
 * copy files into the `files` volume under `import/…` — they are imported into the "Import" folder (structure kept) and moved to `import/_done`.
 
 ### Backup & restore
-`deploy/backup.sh` (cron daily) dumps Postgres and archives the files + WhatsApp session volumes.
-Restore: `docker compose down`; recreate volumes; `tar xzf files-*.tgz` into `soroka_files`;
+`deploy/backup.sh` (cron daily) dumps Postgres, snapshots the files volume (`files-<ts>/`: a full copy in which
+files unchanged since the previous snapshot are hard links, so each day only costs what changed) and archives the
+WhatsApp session volume. The backups are on the same disk as the data: copy them elsewhere to survive a lost disk.
+Restore: `docker compose down`; recreate volumes; `rsync -a files-<ts>/ <soroka_files mountpoint>/` (older
+backups: `tar xzf files-*.tgz` into `soroka_files`);
 `docker compose up -d db`; `docker compose exec -T db pg_restore -U soroka -d soroka --clean < db-*.dump`; `docker compose up -d`.
 Encryption at rest: put the Docker data dir / volumes and backups on LUKS-encrypted disks.
 

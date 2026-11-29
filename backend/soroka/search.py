@@ -17,7 +17,7 @@ MAX_BODY = 400_000
 # "12.05.2024" or "user@mail.ru" as ONE token (file / host / e-mail), so their parts could not be found.
 # Indexed text therefore gets an invisible break (zero-width space) after every punctuation character: the parser
 # then sees the same words the query does, and the text still reads the same when shown as a search hit.
-ZWSP = "​"
+ZWSP = "\u200b"  # zero-width space
 PART = "\x04"  # separates title / meta / body inside document.search_text
 _PUNCT = re.compile(r"([^0-9A-Za-zА-Яа-яЁё\s])")
 _CTRL = str.maketrans({c: " " for c in "\x01\x02\x03\x04" + ZWSP})
