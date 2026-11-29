@@ -355,18 +355,28 @@ def _process_image_page(db, page: m.Page, run: PageRun, forced: bool, rescue: li
     crop holds no text (see _rescue_candidates)."""
     rec = run.recipe
     orig = _load_original(page)
+    # 2. acceptance first, on the whole photo: one the classifier is sure is not a document is rejected here,
+    # with nothing else done to it (no crop, no flattening, no OCR)
+    gate = D.available()
+    if gate:
+        _acceptance_stage(db, run, orig, None, 0.0, forced)
+        if _gated_out(db, run, page, orig, forced):
+            return
     # 1. quality (cheap, informational): measured below, once the page is cropped (glare is judged on the page)
     want_quality = run.auto("quality") or "quality" not in run.stages
-    # 3. boundary (before acceptance: boundary success is an acceptance signal); 4. the page image
+    # 3. boundary; 4. the page image
     boundary_score = _crop_stage(run, orig, rescue)
-    # 6. flattening right after the crop, so everything after sees the flat page
-    flat = _flatten_stage(run, _page_base(orig, rec["crop"]))
+    # 5. which way is up, on the cropped page: before flattening, whose model expects an upright page
+    upright = _orientation_stage(run, _page_base(orig, rec["crop"]))
+    # 6. flattening, so everything after sees the flat page
+    flat = _flatten_stage(run, upright)
     if want_quality:
         q = C.quality(orig, page=flat)
         run.record("quality", "done", q.pop("tier"), "classic", **q)
     _record_flatten(run, flat)
-    _acceptance_stage(db, run, orig, flat, boundary_score, forced)  # 2.
-    img = _deskew_stage(run, _orientation_stage(run, flat))  # 5., 7.
+    if not gate:  # without the classifier: the text / colour heuristic, which needs the cropped page
+        _acceptance_stage(db, run, orig, flat, boundary_score, forced)
+    img = _deskew_stage(run, flat)  # 7.
     clean = _cleanup_stage(run, img)  # 8.
     result = _ocr_and_outputs(db, page, run, clean)  # 9-12: OCR, layout, outputs
     img, result = _consistency_stage(db, page, run, flat, img, result)  # 11.
@@ -383,6 +393,24 @@ def _process_image_page(db, page: m.Page, run: PageRun, forced: bool, rescue: li
             if alts:
                 return _process_image_page(db, page, run, forced, rescue=alts)
         _acceptance_with_ocr(db, run, result, C.paper_white(img))
+
+
+def _gated_out(db, run: PageRun, page: m.Page, orig: np.ndarray, forced: bool) -> bool:
+    """The classifier is sure the photo is not a document (acceptance: non_document, decided automatically, not a
+    forced save): every other stage is skipped and the page keeps only a thumbnail of the photo (what a rejected
+    document's card shows). Rescue processes such a page in full. True when the page was stopped here."""
+    if forced or not run.auto("acceptance") or run.recipe["acceptance"]["value"] != "non_document":
+        return False
+    for s in STAGES:
+        if s != "acceptance":
+            run.record(s, "skipped", None, reason="not_a_document")
+    run.replace_files(page)  # a re-run: the earlier outputs go
+    th, _ = C.downscale(orig, 400)
+    _, tb = cv2.imencode(".jpg", th, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    page.thumb_key = run.put(f"pages/{page.id}/thumb-{secrets.token_hex(4)}.jpg", tb.tobytes())
+    page.render_key = page.pdf_key = page.words_key = None
+    page.text, page.language = "", ""
+    return True
 
 
 def _manual(run: PageRun, stage: str, **info) -> None:
@@ -450,9 +478,16 @@ def _flatten_stage(run: PageRun, base: np.ndarray) -> np.ndarray:
         curved = run.recipe["crop"].get("mode") == "mask" and PM.available()
         d.update({"model": "high" if curved else None, "shading": curved, "mesh": None, "mesh_edited": False})
         run.set_auto_value("dewarp", {"model": d["model"], "shading": d["shading"]})
+    # the mesh is in coordinates of the page it is drawn on: the page turned by the orientation angle. A mesh edited
+    # by hand for another turn (the page turned differently since; or drawn before flattening came after
+    # orientation, on the unturned page: frame_angle missing = 0) no longer fits: the model's map is used again
+    angle = run.recipe["orientation"]["angle"] % 360
+    if d["mesh_edited"] and d.get("frame_angle", 0) != angle:
+        d.update({"mesh": None, "mesh_edited": False})
     img, proposed = _flattened(base, d)
     if not d["mesh_edited"]:
         d["mesh"] = proposed
+    d["frame_angle"] = angle
     return img
 
 
@@ -551,13 +586,15 @@ def _consistency_stage(db, page: m.Page, run: PageRun, flat: np.ndarray, img: np
         run.record("consistency", "done", tier, "valid_word_ratio", valid_ratio=result["valid_ratio"],
                    n_words=result["n_words"])
         return img, result
-    angle, tier, info = _orientation_fallback(_normalized(flat), "rus+eng")
-    if angle == rec["orientation"]["angle"] or info["best_score"] <= result["valid_ratio"] + 0.1:
+    # `flat` is already turned by the orientation stage: the reading test gives the turn still missing on top of it
+    turn, tier, info = _orientation_fallback(_normalized(flat), "rus+eng")
+    if turn % 360 == 0 or info["best_score"] <= result["valid_ratio"] + 0.1:
         run.record("consistency", "done", "medium", "valid_word_ratio", valid_ratio=result["valid_ratio"])
         return img, result
+    angle = (rec["orientation"]["angle"] + turn) % 360
     rec["orientation"]["angle"] = angle
     run.record("orientation", "done", "low", "ocr_4_rotations", angle=angle, reopened=True, **info)
-    img = C.rotate90(flat, angle)
+    img = C.rotate90(flat, turn)
     if not rec["deskew"]["manual"]:
         rec["deskew"]["angle"], _, _ = C.estimate_deskew(img)
     img = C.rotate_small(img, rec["deskew"]["angle"])
@@ -580,8 +617,10 @@ def _flattened(base: np.ndarray, d: dict) -> tuple[np.ndarray, list | None]:
 
 
 def page_base_image(page: m.Page, recipe: dict) -> np.ndarray:
-    """The cropped page before flattening (the image the flattening mesh is drawn on in the editor)."""
-    return _page_base(_load_original(page), normalize(recipe)["crop"])
+    """The cropped page turned upright, before flattening (the image the flattening mesh is drawn on in the
+    editor)."""
+    r = normalize(recipe)
+    return C.rotate90(_page_base(_load_original(page), r["crop"]), r["orientation"]["angle"])
 
 
 def _rescue_candidates(run: PageRun, chosen_quad: list, limit: int = 2) -> list[dict]:

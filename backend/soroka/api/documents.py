@@ -507,10 +507,11 @@ def rescue(doc_id: int, request: Request, p: Principal = Depends(ui_user), db: D
 
 def _rescue(db: DB, d: m.Document, p: Principal) -> list[int]:
     """Marks every page of a rejected document as a document (by hand) and returns the pages that still have to
-    be processed; the caller commits, then _enqueue_rescue. A page that was processed to the end keeps its
-    result: the pipeline runs every step whatever acceptance says, and nothing after acceptance depends on it, so
-    only the decision changes (re-running such pages took seconds each, minutes for a selection). Pages stopped
-    or failed mid-way are processed from the start."""
+    be processed; the caller commits, then _enqueue_rescue. A page that was processed to the end (an uncertain
+    one, judged with its OCR) keeps its result: nothing after acceptance depends on it, so only the decision
+    changes (re-running such pages took seconds each, minutes for a selection). Pages the classifier stopped at
+    the gate (sure it is not a document: nothing else was done), stopped or failed mid-way are processed from the
+    start."""
     from ..pipeline.runner import worst  # lazy, like stop_processing: keeps OpenCV out of API startup
     db.query(m.RejectedItem).filter_by(document_id=d.id).delete()
     if d.ingest_event:
@@ -523,7 +524,7 @@ def _rescue(db: DB, d: m.Document, p: Principal) -> list[int]:
         db.add(m.CorrectionLog(page_id=pid, document_id=d.id, stage="acceptance", auto_choice=acc.get("auto"),
                                user_choice="document", scores=acc.get("info", {}), user_id=p.user_id))
         add_version(db, pg, apply_edit(rec.data, "acceptance", {"value": "document"}), p.user_id, "rescue")
-        if pg.status == "ready":
+        if pg.status == "ready" and pg.render_key:  # processed to the end (one stopped at the gate has no render)
             pg.rendered_recipe_id = pg.current_recipe_id  # the outputs are those of this recipe
             pg.stages = {**(pg.stages or {}), "acceptance": {
                 **acc, "status": "done", "tier": "high", "method": "manual",

@@ -13,7 +13,7 @@ const MeshEditor = lazy(() => import('../components/PageEditors').then((m) => ({
 
 // Pipeline tab: only the steps the user can adjust (consistency is shown inside OCR, it checks the OCR result).
 // The automatic, read-only steps are listed in the Info tab.
-const TOOL_STAGES = ['acceptance', 'crop', 'dewarp', 'orientation', 'deskew', 'cleanup', 'ocr']
+const TOOL_STAGES = ['acceptance', 'crop', 'orientation', 'dewarp', 'deskew', 'cleanup', 'ocr'] // processing order (recipe.py STAGES)
 const INFO_STAGES = ['quality', 'layout', 'outputs']
 const TIER_RANK: Record<string, number> = { low: 0, medium: 1, high: 2 }
 const worstTier = (...ts: (string | null | undefined)[]) =>
@@ -231,7 +231,7 @@ export default function DocumentView() {
           </div>
         </div>}
         <div className="stage-area">
-          {page ? <PageCanvas page={page} q={q} at={at} mode={mode} original={doc?.status === 'rejected'} preview={preview} edit={(stage: string, v: any, reset?: boolean) => { edit(stage, v, reset); setMode('result') }} onCancelEdit={() => setMode('result')} />
+          {page ? <PageCanvas page={page} q={q} at={at} mode={mode} original={doc?.status === 'rejected' || (page.status === 'ready' && !page.has_image)} preview={preview} edit={(stage: string, v: any, reset?: boolean) => { edit(stage, v, reset); setMode('result') }} onCancelEdit={() => setMode('result')} />
             : <div className="muted stage-msg">{doc.pages.length ? t('loading') : <><Loader2 size={16} className="spin" /> {doc.status_detail || t('not_ready')}</>}</div>}
         </div>
         <div className="side">

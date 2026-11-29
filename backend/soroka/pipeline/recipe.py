@@ -2,8 +2,9 @@
 `manual` flag; automatic re-runs never overwrite manual values."""
 import copy
 
-# dewarp (flattening) runs right after the crop: rotation, deskew and OCR work on the flattened page
-STAGES = ["quality", "acceptance", "crop", "dewarp", "orientation", "deskew", "cleanup", "ocr", "layout",
+# in processing order: a re-run from a stage redoes every stage after it (orientation before flattening: the
+# flattening model expects an upright page)
+STAGES = ["quality", "acceptance", "crop", "orientation", "dewarp", "deskew", "cleanup", "ocr", "layout",
           "consistency", "outputs"]
 EDITABLE = ["acceptance", "crop", "orientation", "dewarp", "deskew", "cleanup", "ocr"]
 
