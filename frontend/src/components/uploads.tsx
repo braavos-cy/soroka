@@ -17,7 +17,8 @@ export type UpTask = {
   size: number
   sent: number
   state: UpState
-  error?: string
+  error?: string // a code shown through errText (err_<code>), never raw browser text
+  retries?: number // automatic retries after a lost connection
   path: string[] // sub-folders below the target folder (folder uploads)
   folder: number | null
   tagIds: number[]
@@ -46,6 +47,18 @@ export const useUploads = () => useContext(UploadsCtx)
 export const isActive = (s: UpState) => s === 'queued' || s === 'uploading' || s === 'saving'
 
 class Stopped extends Error {}
+
+// a lost connection (network down, server restarting) is retried by itself after these pauses, then left to Resume
+const RETRY_S = [2, 5, 10, 20]
+
+/** What went wrong, as a code with its own message (i18n err_<code>): the browser's own errors ("TypeError: Failed
+ *  to fetch") mean nothing to people. */
+function errorCode(e: any): string {
+  if (e instanceof ApiError) return e.status === 0 ? 'network_error' : e.detail || 'upload_failed'
+  if (e instanceof TypeError) return 'network_error'  // fetch() could not reach the server
+  if (e?.name === 'NotReadableError' || e?.name === 'NotFoundError') return 'file_unreadable'
+  return 'upload_failed'
+}
 
 function putChunk(url: string, blob: Blob, onProgress: (n: number) => void, setXhr: (x: XMLHttpRequest | null) => void): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -128,6 +141,14 @@ export function UploadsProvider({ children }: { children: React.ReactNode }) {
     try {
       for (let i = 0; i < task.files.length; i++) {
         const f = task.files[i]
+        // the file must still be readable: moved or deleted since it was picked, or only a placeholder of an
+        // online file (Google Drive streaming, OneDrive "online-only") fails here with a clear message, not
+        // half-way through as a network error
+        if (task.done[i] === undefined || task.done[i] < f.size) {
+          if (f.size === 0) throw new ApiError(-1, 'file_empty')
+          try { await f.slice(0, 1).arrayBuffer() } catch { throw new ApiError(-1, 'file_unreadable') }
+          check()
+        }
         if (!task.sessions[i]) {
           const s = await api('/api/uploads', { body: { filename: f.name, size: f.size } })
           if (task.gen !== gen) { api(`/api/uploads/${s.id}`, { method: 'DELETE' }).catch(() => {}); throw new Stopped() }  // a newer run makes its own
@@ -166,7 +187,7 @@ export function UploadsProvider({ children }: { children: React.ReactNode }) {
         }
       }
       check()
-      task.state = 'saving'; render()
+      task.state = 'saving'; task.retries = 0; render()
       const folder = await ensureFolder(task.folder, task.path)
       const fd = new FormData()
       fd.append('meta', JSON.stringify({ platform: 'upload', folder_id: folder, tag_ids: task.tagIds, combine: task.combine,
@@ -185,7 +206,17 @@ export function UploadsProvider({ children }: { children: React.ReactNode }) {
     } catch (e: any) {
       if (e instanceof Stopped) return  // paused or cancelled: state already set by pause()/cancel()
       if (task.gen === gen && (task.state === 'uploading' || task.state === 'saving')) {
-        task.state = 'error'; task.error = e?.detail || String(e); render()
+        const code = errorCode(e)
+        task.state = 'error'; task.error = code
+        const n = task.retries || 0
+        if (code === 'network_error' && n < RETRY_S.length) {
+          // what the server already has is kept: the retry continues from there (see the resume above)
+          task.retries = n + 1; task.error = 'network_retrying'
+          window.setTimeout(() => {
+            if (task.state === 'error' && task.gen === gen && tasks.current.includes(task)) { task.state = 'queued'; pump() }
+          }, RETRY_S[n] * 1000)
+        }
+        render()
       }
     } finally {
       if (task.gen === gen) xhrs.current.set(task.id, null)

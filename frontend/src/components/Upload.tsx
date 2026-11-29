@@ -25,7 +25,11 @@ export function dragVerdict(dt: DataTransfer): 'ok' | 'some' | 'none' {
   return bad === 0 ? 'ok' : bad === types.length ? 'none' : 'some'
 }
 
-export type Skipped ={ name: string; reason: 'unsupported' | 'too_large' }
+// shortcuts to online documents (Google Drive for desktop shows Docs / Sheets / Slides as these small link files)
+// and other links: no document in them to upload
+const LINK_EXT = ['.gdoc', '.gsheet', '.gslides', '.gdraw', '.gform', '.gjam', '.gmap', '.gsite', '.lnk', '.url', '.webloc']
+
+export type Skipped = { name: string; reason: 'unsupported' | 'too_large' | 'link' | 'empty' }
 /** Splits files into those that can be uploaded and those that cannot (type not supported, over the size limit).
  *  Hidden files from folder uploads (.DS_Store and the like) are dropped without a word. */
 export function checkItems(items: Item[]): { ok: Item[]; skipped: Skipped[] } {
@@ -33,7 +37,9 @@ export function checkItems(items: Item[]): { ok: Item[]; skipped: Skipped[] } {
   for (const it of items) {
     const n = it.file.name
     if (n.startsWith('.')) continue
-    if (!ACCEPT_EXT.includes(extOf(n))) skipped.push({ name: n, reason: 'unsupported' })
+    if (LINK_EXT.includes(extOf(n))) skipped.push({ name: n, reason: 'link' })
+    else if (!ACCEPT_EXT.includes(extOf(n))) skipped.push({ name: n, reason: 'unsupported' })
+    else if (it.file.size === 0) skipped.push({ name: n, reason: 'empty' })
     else if (it.file.size > MAX_FILE_MB * 1024 * 1024) skipped.push({ name: n, reason: 'too_large' })
     else ok.push(it)
   }
@@ -41,10 +47,10 @@ export function checkItems(items: Item[]): { ok: Item[]; skipped: Skipped[] } {
 }
 /** One line per reason, naming the first few files: "Not supported (type): a.mp4, b.exe +3". */
 export function skippedMessage(t: (k: string) => string, skipped: Skipped[]): string {
-  return (['unsupported', 'too_large'] as const).map((r) => {
+  return (['link', 'unsupported', 'too_large', 'empty'] as const).map((r) => {
     const names = skipped.filter((s) => s.reason === r).map((s) => s.name)
     if (!names.length) return ''
-    return `${t(r === 'unsupported' ? 'skipped_unsupported' : 'skipped_too_large')}: ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` +${names.length - 3}` : ''}`
+    return `${t('skipped_' + r)}: ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` +${names.length - 3}` : ''}`
   }).filter(Boolean).join(' · ')
 }
 

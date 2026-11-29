@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, DocSummary, downloadFile, Folder } from '../api'
-import { plural, useT } from '../i18n'
+import { errText, plural, useT } from '../i18n'
 import { folderPath, folderPaths, useStore } from '../store'
 import { DND, DND_DOCS } from '../components/Sidebar'
 import { setMultiDragImage } from '../components/dragGhost'
@@ -184,7 +184,12 @@ function UpButtons({ task, onPause, onResume, onCancel }: Omit<UpProps, 'selecte
 }
 
 function upStatus(u: UpTask, t: (k: string) => string): string {
-  if (u.state === 'error') return `${t('up_error')}: ${u.error || ''}`
+  if (u.state === 'error') {
+    if (u.error === 'network_retrying') return errText(t, 'network_retrying')
+    // a code without its own message (an internal one) is not shown as such: the general message instead
+    const code = u.error || 'upload_failed', msg = errText(t, code)
+    return `${t('up_error')}: ${msg === code ? t('err_upload_failed') : msg}`
+  }
   return t('up_' + u.state)
 }
 
@@ -304,7 +309,9 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   // and from then on that upload is finished with (it must not come back if the document leaves the list)
   const handedIds = uploads.tasks.filter(shownUp).map((u) => u.id).join(',')
   useEffect(() => { if (handedIds) uploads.handedOver(handedIds.split(',')) }, [handedIds])
-  const upVisible = view !== 'active' ? [] : uploads.tasks.filter((u) => !shownUp(u) &&
+  // uploads are not documents yet: a document filter (status, source, type, dates, tags ...) leaves them out
+  const docFilter = FILTER_GROUPS.flat().some((k) => k !== 'upload' && params.get(k)) || !!params.get('tags') || !!params.get('tags_not')
+  const upVisible = view !== 'active' || docFilter ? [] : uploads.tasks.filter((u) => !shownUp(u) &&
     (params.get('folder') === 'none' ? u.folder == null : params.get('folder') ? u.folder === Number(params.get('folder')) : true) &&
     (upFilter === 'uploading' ? ['queued', 'uploading', 'saving'].includes(u.state)
       : upFilter === 'paused' ? u.state === 'paused' : upFilter === 'failed' ? u.state === 'error' : true))
