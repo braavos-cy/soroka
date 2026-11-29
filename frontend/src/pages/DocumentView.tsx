@@ -56,7 +56,7 @@ export default function DocumentView() {
   // the occurrence pressed in the search results: its text and where in it the matched word starts
   const atText = params.get('at') || '', atOff = Number(params.get('ao') || 0)
   const at = useMemo(() => (atText ? { text: atText, off: atOff } : undefined), [atText, atOff])
-  const [mode, setMode] = useState<'result' | 'crop'>('result')
+  const [mode, setMode] = useState<'result' | 'crop' | 'mesh'>('result')
   const [preview, setPreview] = useState<{ rotate?: number; deskew?: number } | null>(null)
   const [thFilter, setThFilter] = useState<string | null>(null)
   // filtering by status and the open page left that status (accepted, or re-processed into another one):

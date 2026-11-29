@@ -10,10 +10,13 @@ export function ReauthModal() {
   const [code, setCode] = useState('')
   const [err, setErr] = useState('')
   const resolver = useRef<((ok: boolean) => void) | null>(null)
+  // requests that need a re-authentication while the dialog is open wait for the same answer (a second one used to
+  // replace the first one's resolver, and the first request never finished)
+  const pending = useRef<Promise<boolean> | null>(null)
   useEffect(() => {
-    setReauthHandler(() => new Promise<boolean>((res) => { resolver.current = res; setOpen(true); setErr('') }))
+    setReauthHandler(() => pending.current ??= new Promise<boolean>((res) => { resolver.current = res; setOpen(true); setErr('') }))
   }, [])
-  const finish = (ok: boolean) => { setOpen(false); setPw(''); setCode(''); resolver.current?.(ok) }
+  const finish = (ok: boolean) => { setOpen(false); setPw(''); setCode(''); pending.current = null; resolver.current?.(ok); resolver.current = null }
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     try { await api('/api/auth/reauth', { body: { password: pw, code } }); finish(true) } catch (e: any) { setErr(errText(t, e.detail)) }
