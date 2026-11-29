@@ -57,6 +57,11 @@ def _totp_ok(u: m.User, code: str) -> bool:
     return bool(redis().set(f"totp:used:{u.id}:{code}", 1, nx=True, ex=120))
 
 
+# verified against when there is no such user, so an unknown e-mail takes as long as a wrong password (without it
+# the answer came back at once, telling which e-mails have an account)
+_DUMMY_HASH = hash_password("soroka-no-such-user")
+
+
 class LoginIn(BaseModel):
     email: str
     password: str
@@ -69,7 +74,8 @@ def login(body: LoginIn, request: Request, response: Response, db: DB = Depends(
     u = db.query(m.User).filter(m.User.email == body.email.strip().lower()).one_or_none()
     if u is not None:
         _check_locked(db, u, ip)
-    if u is None or not u.is_active or not verify_password(u.password_hash, body.password):
+    pw_ok = verify_password(u.password_hash if u is not None else _DUMMY_HASH, body.password)
+    if u is None or not u.is_active or not pw_ok:
         if u is not None:
             _failed_attempt(db, u)
         audit(db, None, "login_failed", body.email[:200], ip)
@@ -248,7 +254,12 @@ class PasswordIn(BaseModel):
 def change_password(body: PasswordIn, request: Request, p: Principal = Depends(current), db: DB = Depends(get_db)):
     if p.session is None:  # API tokens cannot change the password (and there is no session to keep)
         raise HTTPException(403, "session_required")
+    # the current password is guessed no faster here than at the login (a session left open somewhere)
+    _ip_rate_limit(client_ip(request))
+    _check_locked(db, p.user, client_ip(request))
     if not verify_password(p.user.password_hash, body.current_password):
+        _failed_attempt(db, p.user)
+        db.commit()
         raise HTTPException(401, "invalid_credentials")
     if err := check_password_policy(body.new_password, p.user.email, body.current_password):
         raise HTTPException(400, err)
