@@ -71,8 +71,12 @@ def _parse_meta(meta: str) -> IngestMeta:
             elif k == "folder_id":
                 v = int(v)
             elif k == "tag_ids":
+                if not isinstance(v, list):  # a string "12" was read as the tags [1, 2]
+                    raise TypeError(k)
                 v = [int(x) for x in v]
             elif k == "context":
+                if not isinstance(v, list):
+                    raise TypeError(k)
                 v = [x for x in v if isinstance(x, dict)]
             elif k in ("location", "forward_info", "reply_to", "extra"):
                 if not isinstance(v, dict):

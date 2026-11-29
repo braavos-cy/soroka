@@ -20,6 +20,8 @@ from .storage import storage
 
 log = logging.getLogger("soroka.scheduler")
 IMPORT_DIR = Path(settings().data_dir) / "import"
+IMPORT_MAX_FAILURES = 3  # a file whose import fails this often (not refused: an error) goes to _failed
+_import_failures: dict[str, int] = {}  # relative path -> failed attempts (this scheduler run)
 
 
 def send_alert(subject: str, body: str) -> None:
@@ -88,9 +90,11 @@ def watch_import_dir(db) -> None:
     IMPORT_DIR.mkdir(parents=True, exist_ok=True)
     done = IMPORT_DIR / "_done"
     skipped = IMPORT_DIR / "_skipped"  # refused files (type not supported, over the size limit): not retried
+    failed = IMPORT_DIR / "_failed"  # files whose import kept failing: retried every 30 s forever before
     cutoff = time.time() - 60  # file must be unchanged for a minute (still copying otherwise)
     for path in sorted(IMPORT_DIR.rglob("*")):
-        if (not path.is_file() or done in path.parents or skipped in path.parents or path.name.startswith(".")
+        if (not path.is_file() or done in path.parents or skipped in path.parents or failed in path.parents
+                or path.name.startswith(".")
                 or path.stat().st_mtime > cutoff):
             continue
         rel = path.relative_to(IMPORT_DIR)
@@ -109,7 +113,15 @@ def watch_import_dir(db) -> None:
         except Exception:  # noqa: BLE001
             db.rollback()
             log.exception("import failed: %s", rel)
+            n = _import_failures[str(rel)] = _import_failures.get(str(rel), 0) + 1
+            if n >= IMPORT_MAX_FAILURES:
+                log.error("import of %s failed %d times: moved to %s", rel, n, failed.name)
+                _import_failures.pop(str(rel), None)
+                target = failed / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(path), str(target))
             continue
+        _import_failures.pop(str(rel), None)
         target = done / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(path), str(target))

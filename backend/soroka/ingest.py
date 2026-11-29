@@ -3,6 +3,7 @@ import io
 import os
 import re
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import unquote
@@ -136,11 +137,20 @@ def expand_zip(data: bytes) -> tuple[list[tuple[list[str], InFile]], list[dict]]
             parts = [p for p in name.replace("\\", "/").split("/") if p]
             if not parts or parts[-1].startswith(".") or "__MACOSX" in parts:
                 continue
+            if i.flag_bits & 0x1:  # password-protected: cannot be read (zipfile raised RuntimeError: a 500)
+                skipped.append({"filename": parts[-1], "reason": "unsupported_type"})
+                continue
             if i.file_size > MAX_FILE_SIZE or total + i.file_size > MAX_ZIP_TOTAL:
                 skipped.append({"filename": parts[-1], "reason": "file_too_large"})
                 continue
+            try:
+                data = z.read(i)
+            except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError):
+                # one damaged entry (bad CRC, broken deflate stream) or a compression zipfile cannot read
+                skipped.append({"filename": parts[-1], "reason": "unsupported_type"})
+                continue
             total += i.file_size
-            out.append((parts[:-1], InFile(parts[-1], z.read(i))))
+            out.append((parts[:-1], InFile(parts[-1], data)))
     return out, skipped
 
 
@@ -168,7 +178,7 @@ def ingest(db: DB, meta: IngestMeta, files: list[InFile], uploaded_by: int | Non
         if kind == "zip":
             try:
                 inner_files, too_large = expand_zip(f.data)
-            except (zipfile.BadZipFile, NotImplementedError):  # damaged, or a compression zipfile cannot read
+            except (zipfile.BadZipFile, NotImplementedError, RuntimeError, zlib.error, EOFError):  # damaged
                 skipped.append({"filename": f.filename, "reason": "unsupported_type"})
                 continue
             skipped += too_large
