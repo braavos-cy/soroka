@@ -22,6 +22,11 @@ Restart `./dev.sh` only after changing `requirements.txt`, `package.json` or a D
 * The port must be open in the cloud firewall (Oracle Cloud: VCN → Security List → ingress TCP 5173).
 * Wipe dev data: `docker compose -p soroka-dev down -v`.
 
+## Version
+
+The UI shows `vMAJOR.MINOR.PATCH` next to the logo (`frontend/src/version.ts`). **Every commit bumps it** and
+includes the bump: major for big changes, minor for features, patch for fixes and small things. Rules: [CLAUDE.md](CLAUDE.md).
+
 ## Production (auto-deploy)
 
 Production runs from `/opt/soroka` (separate from any dev checkout) and redeploys itself: a systemd timer checks

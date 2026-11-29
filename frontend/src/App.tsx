@@ -5,6 +5,7 @@ import { Lang, LangCtx, makeT, useT } from './i18n'
 import { StoreProvider, useStore } from './store'
 import Login, { ChangePassword } from './pages/Login'
 import Sidebar, { DND, DND_DOCS } from './components/Sidebar'
+import { VERSION } from './version'
 import DocumentsPage from './pages/Documents'
 import DocumentView from './pages/DocumentView'
 // opened now and then (and by admins only): loaded when first opened, not with the app
@@ -102,7 +103,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       <header className="topbar">
         <button className="icon side-toggle" onClick={() => setSideOpen(!sideOpen)} title={sideOpen ? t('hide_sidebar') : t('show_sidebar')}>{sideOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}</button>
         <button className="icon drawer-toggle" onClick={() => setDrawer(true)} title={t('show_sidebar')}><Menu size={20} /></button>
-        <NavLink to="/" className="logo"><Bird size={20} strokeWidth={2.2} /> <span className="logo-txt">{t('app')}</span></NavLink>
+        <NavLink to="/" className="logo"><Bird size={20} strokeWidth={2.2} /> <span className="logo-txt">{t('app')}</span><span className="app-ver">v{VERSION}</span></NavLink>
         <SearchBox />
         {/* desktop: sections in the top bar; phone (< 640px): a bottom tab bar with labels */}
         <nav className="sections">
