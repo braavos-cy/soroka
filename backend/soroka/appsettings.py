@@ -22,8 +22,13 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
-# allowed ranges for numeric settings (values outside are clamped)
-LIMITS: dict[str, tuple[int, int]] = {"tag_max_length": (1, 300)}
+# allowed ranges for numeric settings (values outside are clamped): e.g. lockout_attempts 0 locked an account on
+# its first wrong password, trash_days 0 emptied the trash every hour
+LIMITS: dict[str, tuple[float, float]] = {
+    "tag_max_length": (1, 300), "trash_days": (1, 3650), "rejected_days": (1, 3650), "rejected_min_days": (0, 3650),
+    "rejected_max_mb": (0, 10_000_000), "min_free_disk_mb": (0, 10_000_000), "lockout_attempts": (1, 100),
+    "lockout_minutes": (1, 1440), "accept_doc_threshold": (0.0, 1.0), "accept_reject_threshold": (0.0, 1.0),
+}
 
 
 def private_code_key(platform: str) -> str:
@@ -48,8 +53,10 @@ def get(db: DB, key: str) -> Any:
 
 
 def all_settings(db: DB) -> dict[str, Any]:
+    """The admin-editable settings. Only those in DEFAULTS: the table also holds secrets (the private chat codes,
+    see private_code_key), which must not show on the settings page or in its audit entries."""
     out = dict(DEFAULTS)
-    for row in db.query(m.Setting).all():
+    for row in db.query(m.Setting).filter(m.Setting.key.in_(list(DEFAULTS))).all():
         out[row.key] = row.value
     return out
 
@@ -60,7 +67,12 @@ def set_many(db: DB, values: dict[str, Any]) -> None:
             continue
         typ = type(DEFAULTS[k])
         try:
-            v = typ(v) if typ is not bool else bool(v)
+            if typ is bool:
+                if isinstance(v, str):  # bool("false") is True
+                    v = v.strip().lower() in ("1", "true", "yes", "on")
+                v = bool(v)
+            else:
+                v = typ(v)
         except (TypeError, ValueError):
             raise ValueError(f"bad_setting:{k}")
         if k in LIMITS:
