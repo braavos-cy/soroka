@@ -127,11 +127,32 @@ class PageRun:
     def __init__(self, db, page: m.Page, from_stage: str):
         self.db, self.page = db, page
         self.from_idx = stage_index(from_stage)
+        self.recipe_id = page.current_recipe_id  # the version this run works from (see process_page: superseded)
         rec = db.get(m.Recipe, page.current_recipe_id) if page.current_recipe_id else None
         self.recipe = normalize(rec.data if rec else {})
         self.old_recipe = json.dumps(self.recipe, sort_keys=True)
         self.stages = {k: v for k, v in (page.stages or {}).items() if stage_index(k) < self.from_idx}
         self.run_id = secrets.token_hex(6)
+        # output files: written by this run (removed again if the run is not committed), and the page's previous
+        # ones (removed only once the new ones are committed: a failed run keeps the page's last good result)
+        self.written: list[str] = []
+        self.garbage: list[str] = []
+
+    def replace_files(self, page: m.Page) -> None:
+        """The page's current output files are about to be replaced: delete them once this run is committed (or
+        now, when this very run wrote them, e.g. the first OCR pass before a consistency re-run)."""
+        for k in (page.render_key, page.thumb_key, page.pdf_key, page.words_key):
+            if not k:
+                continue
+            if k in self.written:
+                storage().delete(k)
+                self.written.remove(k)
+            else:
+                self.garbage.append(k)
+
+    def put(self, key: str, data: bytes) -> str:
+        self.written.append(key)
+        return storage().put(key, data)
 
     def auto(self, stage: str) -> bool:
         if stage_index(stage) < self.from_idx:
@@ -166,9 +187,15 @@ def _load_original(page: m.Page) -> np.ndarray:
     return cv2.imdecode(buf, cv2.IMREAD_COLOR)
 
 
+class _Superseded(Exception):
+    """The page's recipe changed while this run worked (a newer edit, undo, reset): the job queued with that change
+    renders it, this run's result is dropped."""
+
+
 def process_page(db, page: m.Page, from_stage: str = "quality", forced: bool = False) -> None:
     page.status = "processing"
     db.commit()
+    run = None
     try:
         run = PageRun(db, page, from_stage)
         if page.kind == "pdf_text":
@@ -177,6 +204,13 @@ def process_page(db, page: m.Page, from_stage: str = "quality", forced: bool = F
             _process_plain_text_page(page, run)
         else:
             _process_image_page(db, page, run, forced)
+        # row lock from here to the commit: an edit (or another job for this page) waits, and one that came in
+        # while this run worked is seen. Two runs of one page (two quick edits) used to both commit, the older one
+        # last: the newer edit was lost, or both added the same recipe version number and the page failed.
+        current = db.execute(sa_text("SELECT current_recipe_id FROM page WHERE id = :i FOR UPDATE"),
+                             {"i": page.id}).scalar()
+        if current != run.recipe_id:
+            raise _Superseded()
         page.stages = run.stages
         if json.dumps(run.recipe, sort_keys=True) != run.old_recipe:
             add_version(db, page, run.recipe, note="auto")
@@ -186,14 +220,27 @@ def process_page(db, page: m.Page, from_stage: str = "quality", forced: bool = F
         page.error = ""
         page.pipeline_version = settings().pipeline_version
         db.commit()
+        for k in run.garbage:  # the previous result, now replaced
+            storage().delete(k)
+    except _Superseded:
+        db.rollback()
+        log.info("page %s: recipe changed during processing, result of this run dropped", page.id)
+        _drop_written(run)
     except Exception as e:  # noqa: BLE001
         db.rollback()
         log.exception("page %s failed", page.id)
+        _drop_written(run)
         page = db.get(m.Page, page.id)
         if page is None:  # deleted meanwhile (its document was purged)
             return
         page.status, page.error, page.tier = "error", f"{e}\n{traceback.format_exc()[-1500:]}", "low"
         db.commit()
+
+
+def _drop_written(run: "PageRun | None") -> None:
+    """Output files of a run that was not committed (the page still points at its previous ones)."""
+    for k in (run.written if run else []):
+        storage().delete(k)
 
 
 def _process_text_page(db, page: m.Page, run: PageRun) -> None:
@@ -220,12 +267,11 @@ def _process_text_page(db, page: m.Page, run: PageRun) -> None:
     run.record("consistency", "skipped", None)
     lang, _ = O.detect_language(text)
     # single-page pdf copied from the source (keeps vector text)
-    src = pikepdf.open(io.BytesIO(pdf))
-    out = pikepdf.new()
-    out.pages.append(src.pages[page.source_index])
     buf = io.BytesIO()
-    out.save(buf)
-    _store_outputs(page, img, buf.getvalue(), {"words": words, "blocks": [], "width": img.shape[1],
+    with pikepdf.open(io.BytesIO(pdf)) as src, pikepdf.new() as out:
+        out.pages.append(src.pages[page.source_index])
+        out.save(buf)
+    _store_outputs(run, page, img, buf.getvalue(), {"words": words, "blocks": [], "width": img.shape[1],
                                               "height": img.shape[0]}, text, lang, ".jpg")
     run.record("outputs", "done", "high")
 
@@ -294,9 +340,7 @@ def _process_plain_text_page(page: m.Page, run: PageRun) -> None:
     # nothing to do: no image to fix and no text to recognise (the encoding is kept for the viewer)
     for s in STAGES:
         run.record(s, "skipped", None, reason="plain_text_file", **({"encoding": enc} if s == "ocr" else {}))
-    st = storage()
-    for k in (page.render_key, page.thumb_key, page.pdf_key, page.words_key):
-        st.delete(k)
+    run.replace_files(page)
     page.render_key = page.thumb_key = page.pdf_key = page.words_key = None
     page.width = page.height = 0
     page.text = text
@@ -664,9 +708,7 @@ def _ocr_and_outputs(db, page: m.Page, run: PageRun, clean: np.ndarray) -> dict:
     ext = ".png" if rec["cleanup"]["mode"] == "bw" else ".jpg"
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "page" + ext)
-        params = [cv2.IMWRITE_JPEG_QUALITY, 85] if ext == ".jpg" else []
-        cv2.imwrite(path, clean, params)
-        _set_dpi(path, dpi)
+        _write_page_image(path, clean, dpi)
         langs = rec["ocr"]["langs"]
         res = O.ocr(path, langs, dpi)
         text = O.words_to_text(res["words"])
@@ -698,38 +740,38 @@ def _ocr_and_outputs(db, page: m.Page, run: PageRun, clean: np.ndarray) -> dict:
         b["lang"] = O.detect_language(b["text"])[0]
     run.record("layout", "done", "high", "tesseract_blocks", blocks=len(blocks))
     structured = {"width": w, "height": h, "dpi": dpi, "language": lang, "blocks": blocks, "words": res["words"]}
-    _store_outputs(page, None, res["pdf"], structured, text, lang, ext, img_bytes=img_bytes)
+    _store_outputs(run, page, clean, res["pdf"], structured, text, lang, ext, img_bytes=img_bytes)
     run.record("outputs", "done", "high", "searchable_pdf")
     return res
 
 
-def _set_dpi(path: str, dpi: int) -> None:
+def _write_page_image(path: str, img: np.ndarray, dpi: int) -> None:
+    """The page image with its resolution set, encoded once (it used to be written as JPEG by OpenCV and then
+    opened and saved as JPEG again by PIL only to set the dpi: twice the work and a second generation of loss)."""
     from PIL import Image
-    im = Image.open(path)
-    im.load()
+    rgb = img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    im = Image.fromarray(rgb)
     if path.endswith(".jpg"):
         im.save(path, quality=85, dpi=(dpi, dpi))
     else:
-        im.save(path, dpi=(dpi, dpi))
+        im.save(path, dpi=(dpi, dpi), compress_level=3)
 
 
-def _store_outputs(page: m.Page, img: np.ndarray | None, pdf: bytes, structured: dict, text: str, lang: str,
-                   ext: str, img_bytes: bytes | None = None) -> None:
-    st = storage()
+def _store_outputs(run: PageRun, page: m.Page, img: np.ndarray, pdf: bytes, structured: dict, text: str,
+                   lang: str, ext: str, img_bytes: bytes | None = None) -> None:
+    """New output files under a new render id; the previous ones are deleted once the run is committed."""
     v = secrets.token_hex(4)  # unique render id (cache busting)
-    for k in (page.render_key, page.thumb_key, page.pdf_key, page.words_key):
-        st.delete(k)
+    run.replace_files(page)
     if img_bytes is None:
         _, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
         img_bytes = buf.tobytes()
         ext = ".jpg"
-    page.render_key = st.put(f"pages/{page.id}/render-{v}{ext}", img_bytes)
-    arr = cv2.imdecode(np.frombuffer(img_bytes, np.uint8), cv2.IMREAD_COLOR)
-    th, _ = C.downscale(arr, 400)
+    page.render_key = run.put(f"pages/{page.id}/render-{v}{ext}", img_bytes)
+    th, _ = C.downscale(img, 400)  # from the image in memory, not decoded again from the file
     _, tb = cv2.imencode(".jpg", th, [cv2.IMWRITE_JPEG_QUALITY, 80])
-    page.thumb_key = st.put(f"pages/{page.id}/thumb-{v}.jpg", tb.tobytes())
-    page.pdf_key = st.put(f"pages/{page.id}/page-{v}.pdf", pdf)
-    page.words_key = st.put(f"pages/{page.id}/words-{v}.json", json.dumps(structured, ensure_ascii=False).encode())
+    page.thumb_key = run.put(f"pages/{page.id}/thumb-{v}.jpg", tb.tobytes())
+    page.pdf_key = run.put(f"pages/{page.id}/page-{v}.pdf", pdf)
+    page.words_key = run.put(f"pages/{page.id}/words-{v}.json", json.dumps(structured, ensure_ascii=False).encode())
     page.text = text
     page.language = lang
 
@@ -743,7 +785,9 @@ def build_document_pdf(db, doc: m.Document) -> None:
         if p and p.pdf_key and storage().exists(p.pdf_key):
             src = pikepdf.open(io.BytesIO(storage().get(p.pdf_key)))
             out.pages.extend(src.pages)
-    if len(out.pages) == 0:
+    if len(out.pages) == 0:  # no page has a PDF (any more): no document PDF, not the previous version's
+        storage().delete(doc.pdf_key)
+        doc.pdf_key = None
         return
     buf = io.BytesIO()
     out.save(buf)
@@ -966,7 +1010,7 @@ def process_document(document_id: int) -> None:
                 db.commit()
                 return
             todo = [p for p in (db.get(m.Page, pid) for pid in v.page_ids)
-                    if p is not None and p.status != "ready" or p.pipeline_version != settings().pipeline_version]
+                    if p is not None and (p.status != "ready" or p.pipeline_version != settings().pipeline_version)]
             # one job per page: every worker (one per core) takes pages, so a long document uses all CPUs;
             # the last page job to finish finalizes the document (finalize_document waits for queued pages)
             for p in todo:
