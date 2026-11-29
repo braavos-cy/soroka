@@ -266,9 +266,10 @@ const BUSY = ['queued', 'processing']
 /** A page thumbnail. `v` is the thumbnail's version (null = none rendered yet). While the page is (re)processed the
  *  last thumbnail stays visible with a spinner on top; with no thumbnail yet a placeholder says what is going on.
  *  Only a page a worker is on spins: a queued one just waits, so it shows a still clock. */
-export function PageThumb({ pageId, v, status }: { pageId: number | null | undefined; v: string | null | undefined; status?: string }) {
+/** original: the page as it came in (uncropped, unprocessed), for rejected documents */
+export function PageThumb({ pageId, v, status, original }: { pageId: number | null | undefined; v: string | null | undefined; status?: string; original?: boolean }) {
   const { t } = useT()
-  const want = pageId && v ? `/api/pages/${pageId}/image?variant=thumb&v=${v}` : null
+  const want = pageId && v ? `/api/pages/${pageId}/image?variant=${original ? "original_thumb" : "thumb"}&v=${v}` : null
   // what is on screen: a new version is fetched in the background and swapped in once it has loaded, so the
   // card never goes blank while processing replaces the thumbnail (it used to blink at every stage)
   const [shown, setShown] = useState<string | null>(want)

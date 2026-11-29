@@ -734,10 +734,31 @@ def _get_page(db: DB, page_id: int) -> m.Page:
     return pg
 
 
+def _original_thumb(pg: m.Page) -> str:
+    """A small picture of the page as it came in (uncropped, unprocessed), for rejected documents: what was judged
+    is the photo as a whole. Made on first request and kept beside the page's files (removed with them)."""
+    import cv2  # lazy: OpenCV is not loaded at API startup
+    key = f"pages/{pg.id}/original-thumb.jpg"
+    if not storage().exists(key):
+        img = cv2.imread(str(storage().path(pg.original_key)), cv2.IMREAD_COLOR)
+        if img is None:
+            raise HTTPException(404, "not_ready")
+        h, w = img.shape[:2]
+        s = 400 / max(h, w)
+        if s < 1:
+            img = cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
+        storage().put(key, cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes())
+    return key
+
+
 @router.get("/pages/{page_id}/image")
 def page_image(page_id: int, variant: str = "render", p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     pg = _get_page(db, page_id)
-    key = {"render": pg.render_key, "thumb": pg.thumb_key, "original": pg.original_key or pg.render_key}.get(variant)
+    if variant == "original_thumb" and pg.original_key:
+        key = _original_thumb(pg)
+    else:
+        key = {"render": pg.render_key, "thumb": pg.thumb_key, "original": pg.original_key or pg.render_key,
+               "original_thumb": pg.thumb_key}.get(variant)
     if not key:
         raise HTTPException(404, "not_ready")
     mime = "image/png" if key.endswith(".png") else "image/jpeg"

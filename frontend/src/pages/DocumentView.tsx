@@ -231,7 +231,7 @@ export default function DocumentView() {
           </div>
         </div>}
         <div className="stage-area">
-          {page ? <PageCanvas page={page} q={q} at={at} mode={mode} preview={preview} edit={(stage: string, v: any, reset?: boolean) => { edit(stage, v, reset); setMode('result') }} onCancelEdit={() => setMode('result')} />
+          {page ? <PageCanvas page={page} q={q} at={at} mode={mode} original={doc?.status === 'rejected'} preview={preview} edit={(stage: string, v: any, reset?: boolean) => { edit(stage, v, reset); setMode('result') }} onCancelEdit={() => setMode('result')} />
             : <div className="muted stage-msg">{doc.pages.length ? t('loading') : <><Loader2 size={16} className="spin" /> {doc.status_detail || t('not_ready')}</>}</div>}
         </div>
         <div className="side">
@@ -428,10 +428,13 @@ function TextLayer({ structure }: { structure: { width: number; height: number; 
   )
 }
 
-function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit }: { page: any; q: string; at?: { text: string; off: number }; mode: string; preview: any; edit: (stage: string, v: any, reset?: boolean) => void; onCancelEdit: () => void }) {
+/** original: show the page only as it came in (rejected documents: the photo as a whole is what was judged, not a
+ *  crop of it) */
+function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }: { page: any; q: string; at?: { text: string; off: number }; mode: string; preview: any; edit: (stage: string, v: any, reset?: boolean) => void; onCancelEdit: () => void; original?: boolean }) {
   const { t } = useT()
   const [structure, setStructure] = useState<any>(null)
-  const [comparing, setComparing] = useState(false)
+  const [holding, setComparing] = useState(false)
+  const comparing = holding || (!!original && !!page.original_url)
   useEffect(() => {
     setStructure(null)
     // the OCR words: for the selectable text layer, and with a search for marking the matches
@@ -473,7 +476,7 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit }: { page: 
       {page.status === 'queued' && <div className="canvas-busy"><Clock size={14} /> {t('page_queued')}</div>}
       {['stopped', 'excluded'].includes(page.status) && <div className="canvas-busy">{t(page.status)}</div>}
     </div>
-      {page.original_url && (
+      {page.original_url && !original && (
         <button className={'compare-btn' + (comparing ? ' active' : '')} title={t('compare_hint')}
           onPointerDown={(e) => { e.currentTarget.setPointerCapture?.(e.pointerId); hold(true)(e) }} onPointerUp={hold(false)}
           onPointerCancel={hold(false)} onLostPointerCapture={() => setComparing(false)} onContextMenu={(e) => e.preventDefault()}

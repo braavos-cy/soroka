@@ -42,7 +42,7 @@ const DocCard = memo(function DocCard({ d, selected, view, acts }: { d: DocSumma
     <div data-doc-id={d.id} className={'doc-card' + (selected ? ' sel' : '')} onClick={() => acts.click(d)} draggable onDragStart={(e) => acts.dragStart(e, d)}>
       <input type="checkbox" className="chk" checked={selected} onClick={(e) => e.stopPropagation()} onChange={() => acts.toggle(d.id)} />
       <span className="tierdot"><TierBadge tier={d.needs_review ? 'low' : d.tier} status={d.status} /></span>
-      <div className="thumb"><PageThumb pageId={d.first_page_id} v={d.thumb_v} status={d.status} /></div>
+      <div className="thumb"><PageThumb pageId={d.first_page_id} v={d.thumb_v} status={d.status} original={d.status === 'rejected'} /></div>
       <div className="body">
         <div className="card-title">
           <FileName name={d.title} className="t" />
