@@ -420,12 +420,24 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
     return () => document.removeEventListener('keydown', h)
   }, [showFilters])
   const unfiled = params.get('folder') === 'none' // "Not in folders"; uploads from here go to no folder (folderId null)
-  const folderId = params.get('folder') && !unfiled ? Number(params.get('folder')) : null
-  const heading = view === 'trash' ? t('trash') : view === 'rejected' ? t('rejected') : folderId ? folderPath(folders, folderId) : unfiled ? t('not_in_folders') : t('all_documents')
+  // Home (sidebar): the top-level folders only, no documents (a search from there still searches everything)
+  const home = params.get('folder') === 'root' && !params.get('q')
+  const folderId = params.get('folder') && !unfiled && params.get('folder') !== 'root' ? Number(params.get('folder')) : null
+  const heading = view === 'trash' ? t('trash') : view === 'rejected' ? t('rejected') : home ? t('home') : folderId ? folderPath(folders, folderId) : unfiled ? t('not_in_folders') : t('all_documents')
   // the folder's own subfolders, shown before its documents like in a file explorer (not in a search or the
   // upload-state filter, which show other things)
-  const subfolders = useMemo(() => view !== 'active' || folderId == null || params.get('q') || params.get('upload') ? []
-    : folders.filter((f) => f.parent_id === folderId).sort((a, b) => a.name.localeCompare(b.name)), [folders, folderId, view, params])
+  // The sidebar's tag filters apply to them as to documents (by the folder's own tags): included tags all of them
+  // (or any, in OR mode), excluded tags none of them
+  const subfolders = useMemo(() => {
+    if (view !== 'active' || (folderId == null && !home) || params.get('q') || params.get('upload')) return []
+    const ids = (k: string) => (params.get(k) || '').split(',').filter(Boolean).map(Number)
+    const inc = ids('tags'), exc = ids('tags_not'), any = params.get('tag_mode') === 'or'
+    const parent = home ? null : folderId
+    return folders.filter((f) => f.parent_id === parent
+      && (!inc.length || (any ? inc.some((t) => f.tags.includes(t)) : inc.every((t) => f.tags.includes(t))))
+      && !exc.some((t) => f.tags.includes(t)))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }, [folders, folderId, home, view, params])
   const kidCount = useMemo(() => { const n = new Map<number, number>(); folders.forEach((f) => f.parent_id != null && n.set(f.parent_id, (n.get(f.parent_id) || 0) + 1)); return n }, [folders])
   // a selected folder that is no longer shown (deleted, moved elsewhere) is no longer selected
   useEffect(() => {
@@ -456,6 +468,9 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const { fileOver, dropCenter, fileDrop } = useFileDrop(area, view === 'active' && !upload, (items) => {
     const { ok, skipped } = checkItems(items)
     if (ok.length) uploads.add(toUploads(ok, { folder: folderId, tagIds: [], combine: false, low: false }))
+    // Home shows no documents: files dropped there go into no folder and the list switches to Not in folders,
+    // where they appear
+    if (ok.length && home) setParam('folder', 'none')
     if (skipped.length) toast(skippedMessage(t, skipped))
   })
 
@@ -536,11 +551,11 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
         </> : <>
         <div className="tb-title">
           <h2>{heading}</h2>
-          <span className="muted">{params.get('q') ? `${total} ${t('results')}` : plural(t, lang, total, 'pl_docs')}</span>
+          <span className="muted">{params.get('q') ? `${total} ${t('results')}` : home ? plural(t, lang, subfolders.length, 'pl_folders') : plural(t, lang, total, 'pl_docs')}</span>
           {upVisible.length > 0 && <button className="link small" onClick={() => setParam('upload', upFilter ? '' : 'uploading')}>· {upVisible.length} {t('up_count')}</button>}
         </div>
         <span className="spacer" />
-        {view === 'active' && <button onClick={() => (showFilters ? closeFilters() : setShowFilters(true))} className={showFilters || activeFilters ? 'active' : ''}>
+        {view === 'active' && !home && <button onClick={() => (showFilters ? closeFilters() : setShowFilters(true))} className={showFilters || activeFilters ? 'active' : ''}>
           <SlidersHorizontal size={15} /> {t('filters')}{activeFilters > 0 && <span className="count">{activeFilters}</span>}</button>}
         {total > 0 && (() => {
           // sort = "<field>_<asc|desc>"; none = newest received first
@@ -554,7 +569,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
           </div>
         })()}
         {!searchMode && <div className="seg"><button className={layout === 'grid' ? 'active' : ''} onClick={() => setLayoutP('grid')} title={t('layout_grid')}><LayoutGrid size={15} /></button><button className={layout === 'list' ? 'active' : ''} onClick={() => setLayoutP('list')} title={t('layout_list')}><List size={15} /></button></div>}
-        {view === 'active' && <button className="primary upload-btn" onClick={() => setUpload(true)} title={t('upload')}><UploadIcon size={16} /> <span>{t('upload')}</span></button>}
+        {view === 'active' && !home && <button className="primary upload-btn" onClick={() => setUpload(true)} title={t('upload')}><UploadIcon size={16} /> <span>{t('upload')}</span></button>}
         {view === 'trash' && user.role === 'admin' && total > 0 && <button className="danger" onClick={emptyTrash} title={t('empty_trash')}><Trash2 size={15} /> <span className="lbl-phone-hide">{t('empty_trash')}</span></button>}
         </>}
       </div>
@@ -570,7 +585,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
           style={dropCenter ? { left: dropCenter.x, top: dropCenter.y } : { visibility: 'hidden' }}>
           {fileOver === 'none'
             ? <span className="icon-text"><Ban size={24} /> {t('drag_not_supported')}</span>
-            : <span className="icon-text"><UploadIcon size={28} /> {t('drop_to_upload')} <b>{heading}</b></span>}
+            : <span className="icon-text"><UploadIcon size={28} /> {t('drop_to_upload')} <b>{home ? t('not_in_folders') : heading}</b></span>}
           {fileOver === 'some' && <span className="small file-drop-warn">{t('drag_some_not_supported')}</span>}
           <span className="small muted">{t('upload_limits')}</span>
         </div></div>
@@ -845,6 +860,7 @@ function listQuery(params: URLSearchParams, view: string, includeSubfolders: boo
   const g = (k: string) => params.get(k) || ''
   if (g('q')) p.set('q', g('q'))
   if (g('folder') === 'none') p.set('unfiled', 'true')
+  else if (g('folder') === 'root') { if (!g('q')) p.set('folder_id', '-1') } // Home lists no documents: a folder none is in
   else if (g('folder')) { p.set('folder_id', g('folder')); if (includeSubfolders) p.set('subfolders', 'true') }
   if (g('tags')) p.set(g('tag_mode') === 'or' ? 'tags_any' : 'tags_all', g('tags'))
   if (g('tags_not')) p.set('tags_not', g('tags_not'))

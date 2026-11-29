@@ -47,7 +47,8 @@ export default function Sidebar() {
   const [manage, setManage] = useState(false)
   // ?folder=none is "Not in folders"; otherwise a folder id, or nothing for All documents
   const unfiled = params.get('folder') === 'none'
-  const sel = params.get('folder') && !unfiled ? Number(params.get('folder')) : null
+  const home = params.get('folder') === 'root' // Home: the top-level folders only
+  const sel = params.get('folder') && !unfiled && !home ? Number(params.get('folder')) : null
   const children = useMemo(() => {
     const m = new Map<number | null, Folder[]>()
     folders.forEach((f) => { const k = f.parent_id; m.set(k, [...(m.get(k) || []), f]) })
@@ -80,7 +81,7 @@ export default function Sidebar() {
     nav(base + (qs ? '?' + qs : ''))
   }
   // folders (and All documents) always open the documents view
-  const selectFolder = (id: number | 'none' | null) => go((p) => { id == null ? p.delete('folder') : p.set('folder', String(id)) }, false)
+  const selectFolder = (id: number | 'none' | 'root' | null) => go((p) => { id == null ? p.delete('folder') : p.set('folder', String(id)) }, false)
   const onDocs = loc.pathname === '/'
 
   // create immediately with a unique default name, then edit the name in place
@@ -198,17 +199,17 @@ export default function Sidebar() {
   return (
     <aside className="sidebar">
       <div className="side-h"><span>{t('folders')}</span></div>
-      <div className={'tree-item' + (onDocs && sel == null && !unfiled ? ' sel' : '')} style={{ paddingLeft: 4 }} onClick={() => selectFolder(null)} {...dropProps(null)}>
+      <div className={'tree-item' + (onDocs && sel == null && !unfiled && !home ? ' sel' : '')} style={{ paddingLeft: 4 }} onClick={() => selectFolder(null)} {...dropProps(null)}>
         <span className="caret" /><span className="ti-icon"><Library size={16} /></span><span className="name">{t('all_documents')}</span><span className="cnt">{docTotal || ''}</span>
       </div>
       <div className={'tree-item' + (onDocs && unfiled ? ' sel' : '')} style={{ paddingLeft: 4 }} onClick={() => selectFolder('none')} {...dropProps('none')}>
         <span className="caret" /><span className="ti-icon"><Inbox size={16} /></span><span className="name">{t('not_in_folders')}</span><span className="cnt">{unfiledTotal || ''}</span>
       </div>
       <div className="side-sep" />
-      {/* Home: the root of the folder tree. A click folds / unfolds it; hover shows "+" for a new top-level folder;
-          a folder dropped here moves to the top level */}
-      <div className="tree-item" style={{ paddingLeft: 4 }} onClick={() => setHomeOpen(!homeOpen)} {...dropProps(null)}>
-        <span className="caret">{(children.get(null) || []).length > 0 && (homeOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}</span>
+      {/* Home: the root of the folder tree. A click shows the top-level folders (no documents), the caret folds /
+          unfolds it; hover shows "+" for a new top-level folder; a folder dropped here moves to the top level */}
+      <div className={'tree-item' + (onDocs && home ? ' sel' : '')} style={{ paddingLeft: 4 }} onClick={() => selectFolder('root')} {...dropProps(null)}>
+        <span className="caret" onClick={(e) => { e.stopPropagation(); setHomeOpen(!homeOpen) }}>{(children.get(null) || []).length > 0 && (homeOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}</span>
         <span className="ti-icon"><HomeIcon size={16} /></span><span className="name">{t('home')}</span>
         <span className="acts" onClick={(e) => e.stopPropagation()}>
           <button className="icon" title={t('new_folder')} onClick={() => createFolder(null)}><Plus size={15} /></button>
