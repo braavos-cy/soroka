@@ -168,8 +168,9 @@ def _term_query(db: DB, term: str):
             similar = [r[0] for r in db.execute(
                 text("SELECT word FROM search_word WHERE word % :t AND word <> :t AND similarity(word, :t) >= :s "
                      "ORDER BY similarity(word, :t) DESC LIMIT 3"), {"t": t, "s": FUZZY_MIN_SIMILARITY}).all()]
-            for w in similar:
-                q = q.op("||")(func.to_tsquery("russian", literal(norm(w))))
+            for w in similar:  # in both languages, like the word itself (english look-alikes were never found)
+                q = q.op("||")(func.to_tsquery("russian", literal(norm(w)))).op("||")(
+                    func.to_tsquery("english", literal(norm(w))))
     return q
 
 

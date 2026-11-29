@@ -211,14 +211,15 @@ def chats(p: Principal = Depends(admin), db: DB = Depends(get_db)):
     reg = db.query(m.RegisteredChat).order_by(m.RegisteredChat.platform, m.RegisteredChat.chat_name).all()
     regkeys = {(r.platform, r.chat_id) for r in reg}
     seen = db.query(m.SeenChat).order_by(m.SeenChat.last_seen_at.desc()).all()
-    counts = dict(db.query(m.IngestEvent.chat_id, func.count()).group_by(m.IngestEvent.chat_id).all())
+    counts = {(p_, c): n for p_, c, n in db.query(m.IngestEvent.platform, m.IngestEvent.chat_id, func.count())
+              .group_by(m.IngestEvent.platform, m.IngestEvent.chat_id).all()}
     cutoff = now() - m.LEAVE_TTL
     leaving = {(s.platform, s.chat_id) for s in seen if s.leave_requested_at and s.leave_requested_at > cutoff}
     return {
         "registered": [{"id": r.id, "platform": r.platform, "chat_id": r.chat_id, "chat_name": r.chat_name,
                         "folder_id": r.folder_id, "tag_ids": r.tag_ids, "ctx_before": r.ctx_before,
                         "ctx_after": r.ctx_after, "ctx_minutes": r.ctx_minutes, "mode": r.mode, "active": r.active,
-                        "reactions": r.reactions, "events": counts.get(r.chat_id, 0), "leaving": (r.platform, r.chat_id) in leaving}
+                        "reactions": r.reactions, "events": counts.get((r.platform, r.chat_id), 0), "leaving": (r.platform, r.chat_id) in leaving}
                        for r in reg],
         "unregistered": [{"platform": s.platform, "chat_id": s.chat_id, "chat_name": s.chat_name,
                           "is_group": s.is_group, "last_seen_at": s.last_seen_at,

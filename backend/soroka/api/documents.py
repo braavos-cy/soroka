@@ -430,13 +430,18 @@ def bulk(body: BulkIn, request: Request, p: Principal = Depends(ui_user), db: DB
         for d in docs:
             d.folder_id = None if body.unfile else body.folder_id
     elif body.action in ("tag_add", "tag_remove"):
-        for d in docs:
-            for t in body.tag_ids:
-                exists_ = db.get(m.DocumentTag, (d.id, t))
-                if body.action == "tag_add" and not exists_ and db.get(m.Tag, t):
-                    db.add(m.DocumentTag(document_id=d.id, tag_id=t))
-                elif body.action == "tag_remove" and exists_:
-                    db.delete(exists_)
+        # looked up once for the whole selection (it was two queries per document and tag)
+        tag_ids = list(dict.fromkeys(body.tag_ids))
+        doc_ids = [d.id for d in docs]
+        if body.action == "tag_add":
+            valid = {t for (t,) in db.query(m.Tag.id).filter(m.Tag.id.in_(tag_ids or [-1]))}
+            have = set(db.query(m.DocumentTag.document_id, m.DocumentTag.tag_id).filter(
+                m.DocumentTag.document_id.in_(doc_ids or [-1]), m.DocumentTag.tag_id.in_(tag_ids or [-1])).all())
+            db.add_all([m.DocumentTag(document_id=d, tag_id=t) for d in doc_ids for t in tag_ids
+                        if t in valid and (d, t) not in have])
+        else:
+            db.query(m.DocumentTag).filter(m.DocumentTag.document_id.in_(doc_ids or [-1]),
+                                           m.DocumentTag.tag_id.in_(tag_ids or [-1])).delete(synchronize_session=False)
     elif body.action == "trash":
         for d in docs:
             if d.trashed_at is None:
