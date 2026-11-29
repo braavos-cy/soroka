@@ -705,6 +705,8 @@ function stageWhy(t: (k: string) => string, s: string, d: any): string[] {
       return [w('dewarp_curved')]
     case 'orientation':
       if (i.reopened) return [w('orient_reopened')]
+      // the orientation models (pipeline/docorient.py): low only when they contradict each other
+      if (d.method === 'docorient_v1') return [i.conflict ? w('orient_models_disagree') : w('orient_unsure')]
       if (d.method === 'tesseract_osd') return [i.agree === false ? w('orient_disagree') : w('orient_weak')]
       if (d.method === 'ocr_4_rotations') {
         if ((i.best_score ?? 1) < 0.05) return [w('orient_no_text')]

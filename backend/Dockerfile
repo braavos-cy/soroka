@@ -1,5 +1,5 @@
 # Page models (ONNX) come from their own image, built once by models/ensure.sh (bump the version in both places).
-ARG MODELS_IMAGE=soroka-models:2
+ARG MODELS_IMAGE=soroka-models:3
 FROM ${MODELS_IMAGE} AS models
 
 FROM python:3.12-slim-bookworm

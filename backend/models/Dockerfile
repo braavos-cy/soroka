@@ -1,5 +1,5 @@
-# Page models (MobileSAM Apache-2.0, SyntheticDoc MIT) and the document classifier's image encoder
-# (OpenCLIP ViT-B/32, MIT), exported to ONNX: the app needs onnxruntime only.
+# Page models (MobileSAM Apache-2.0, SyntheticDoc MIT), the document classifier's image encoder (OpenCLIP ViT-B/32,
+# MIT) and the page orientation model (PP-LCNet, Apache-2.0), as ONNX: the app needs onnxruntime only.
 # Built once into its own image (soroka-models:<version>, see ensure.sh) because it downloads torch and the
 # checkpoints (> 1 GB): as a stage of the backend build it lived only in the build cache, which Docker clears,
 # and every backend build then downloaded everything again. The result image holds just /models.
@@ -23,6 +23,11 @@ RUN mkdir /models && python /src/export_models.py /models
 # document / non-document image encoder (OpenCLIP ViT-B/32, MIT; weights from Hugging Face)
 COPY export_docclass.py /src/export_docclass.py
 RUN python /src/export_docclass.py /models
+# which way is up: PP-LCNet_x1_0_doc_ori (PaddlePaddle, Apache-2.0), already ONNX: 4 classes, content turned
+# 0 / 90 / 180 / 270 degrees clockwise; pinned to a revision of the Hugging Face repo and checked
+RUN curl -fsSL -o /models/docorient_pplcnet.onnx \
+      https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx/resolve/7330ab7039123e46af2dc03154b9969aa412c61d/inference.onnx \
+    && echo "af9a0a4f317ff0709ce752067807f819cb15d883f8ecad89f28df1c6ee2d9c92  /models/docorient_pplcnet.onnx" | sha256sum -c
 
 FROM scratch
 COPY --from=build /models /models

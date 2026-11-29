@@ -2,7 +2,7 @@
 # Build the page-models image if it is not there yet (the backend image copies /models from it).
 # Bump VERSION here and in backend/Dockerfile (MODELS_IMAGE) after changing this folder, so it is rebuilt.
 set -euo pipefail
-VERSION=2
+VERSION=3
 DOCKER=${DOCKER:-docker}
 cd "$(dirname "$0")"
 if ! $DOCKER image inspect "soroka-models:$VERSION" >/dev/null 2>&1; then

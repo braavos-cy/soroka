@@ -31,6 +31,7 @@ from ..search import index_document
 from ..storage import storage
 from . import cv as C
 from . import docclass as D
+from . import docorient as R
 from . import ocr as O
 from . import pagemodel as PM
 from .recipe import STAGES, add_version, normalize, stage_index
@@ -655,6 +656,11 @@ def _normalized(img: np.ndarray, max_side: int = 2200) -> np.ndarray:
 
 
 def _estimate_orientation(img: np.ndarray) -> tuple[int, str, dict]:
+    """The clockwise turn that makes the page upright. From the picture (docorient: PP-LCNet + the sideways
+    classifier, which also handle pages with little or no text, such as empty passport spreads); without those
+    models, from the text (Tesseract OSD, text lines, OCR in each turn)."""
+    if R.available():
+        return R.estimate(img)
     img = _normalized(img)
     o = O.osd(img)
     ld = C.line_direction(img)
