@@ -715,6 +715,8 @@ function stageWhy(t: (k: string) => string, s: string, d: any): string[] {
       return [i.reason === 'empty' ? w('deskew_empty') : w('deskew_weak')]
     case 'ocr':
       if (!i.n_words) return [w('ocr_none')]
+      // low confidence, but the document classifier is sure (runner.py DOC_SURE): not sent to review
+      if (i.doc_sure && i.mean_conf < 60) return [w('ocr_doc_sure', Math.round(i.mean_conf))]
       return [d.tier === 'low' ? w('ocr_low', Math.round(i.mean_conf)) : w('ocr_medium', Math.round(i.mean_conf))]
     case 'consistency':
       return [i.reopened_orientation ? w('cons_reopened') : w('cons_garbled', pct(i.valid_ratio))]

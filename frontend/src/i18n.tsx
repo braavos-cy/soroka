@@ -139,6 +139,7 @@ const en = {
   why_ocr_none: 'No text was found on the page.',
   why_ocr_low: 'OCR is unsure about much of the text (average confidence {n}%), it may contain many errors. Try another cleanup mode or language.',
   why_ocr_medium: 'Some words may be misread (average confidence {n}%).',
+  why_ocr_doc_sure: 'OCR is unsure about much of the text (average confidence {n}%), but this is clearly a document with little text, such as a passport page, so it is not marked for review.',
   why_cons_garbled: 'Only {n}% of the recognised words are real words, the text may be garbled.',
   why_cons_reopened: 'Too few real words were read, so the page was turned and read again (see Orientation).',
   // why a step was skipped
@@ -293,6 +294,7 @@ const ru: Partial<Record<Key, string>> = {
   why_ocr_none: 'На странице не найден текст.',
   why_ocr_low: 'Распознавание не уверено в большой части текста (средняя уверенность {n}%), возможно много ошибок. Попробуйте другой режим очистки или язык.',
   why_ocr_medium: 'Некоторые слова могут быть распознаны с ошибками (средняя уверенность {n}%).',
+  why_ocr_doc_sure: 'Распознавание не уверено в большой части текста (средняя уверенность {n}%), но это явно документ с небольшим количеством текста, например страница паспорта, поэтому он не отправлен на проверку.',
   why_cons_garbled: 'Лишь {n}% распознанных слов — настоящие слова, текст может быть искажён.',
   why_cons_reopened: 'Прочиталось слишком мало настоящих слов, поэтому страница повёрнута и распознана заново (см. «Ориентация»).',
   skip_born_digital: 'Не требуется: страница из файла, в котором уже есть текст (PDF, Word, Excel, PowerPoint), — исправлять нечего.',

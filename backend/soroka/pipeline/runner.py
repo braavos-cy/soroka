@@ -474,7 +474,9 @@ def _acceptance_stage(db, run: PageRun, orig: np.ndarray, img: np.ndarray, bound
     colour heuristic on the cropped page. OCR evidence is added at the end (_acceptance_with_ocr)."""
     rec = run.recipe
     if not run.auto("acceptance"):
-        _manual(run, "acceptance", value=rec["acceptance"]["value"])
+        # decided by hand; the classifier's view is still noted (the OCR step uses it: DOC_SURE)
+        extra = {"model_prob": round(D.probability(orig), 4)} if D.available() else {}
+        _manual(run, "acceptance", value=rec["acceptance"]["value"], **extra)
         return
     if D.available():
         p = D.probability(orig)
@@ -598,6 +600,7 @@ def _rescue_candidates(run: PageRun, chosen_quad: list, limit: int = 2) -> list[
     return out
 
 
+DOC_SURE = 0.8  # classifier probability above which low OCR confidence does not make the page "needs review"
 WHITE_PAGE = 0.85  # share of white paper on the page
 WHITE_PAGE_COLOUR = 0.03  # at most this share of strongly coloured pixels
 
@@ -751,8 +754,13 @@ def _ocr_and_outputs(db, page: m.Page, run: PageRun, clean: np.ndarray) -> dict:
     ocr_tier = "high" if res["mean_conf"] >= 80 else ("medium" if res["mean_conf"] >= 60 else "low")
     if res["n_words"] == 0:
         ocr_tier = "medium"
+    # the classifier is sure this is a document (a passport, a certificate: little text, much of it on a printed
+    # pattern, which OCR reads with low confidence): uncertain words alone do not send the page to review
+    doc_sure = (run.stages.get("acceptance", {}).get("info", {}) or {}).get("model_prob", 0.0) >= DOC_SURE
+    if ocr_tier == "low" and doc_sure:
+        ocr_tier = "medium"
     run.record("ocr", "done", ocr_tier, "tesseract_lstm", mean_conf=res["mean_conf"], valid_ratio=res["valid_ratio"],
-               n_words=res["n_words"], language=lang, passes=passes)
+               n_words=res["n_words"], language=lang, passes=passes, doc_sure=doc_sure)
     # layout (basic: tesseract blocks; PP-Structure in phase 2)
     blocks = res["blocks"]
     by_block: dict = {}
