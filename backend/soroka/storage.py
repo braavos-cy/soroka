@@ -2,6 +2,7 @@
 import hashlib
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 from .config import settings
@@ -21,9 +22,19 @@ class LocalStorage:
     def put(self, key: str, data: bytes) -> str:
         p = self.path(key)
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(p.suffix + ".tmp")
-        tmp.write_bytes(data)
-        os.replace(tmp, p)
+        # a temporary file of its own: two writers of one key (the same file uploaded twice at once) shared one
+        # "<key>.tmp", and the second rename failed (the first had already moved it)
+        fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(tmp, p)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            raise
         return key
 
     def get(self, key: str) -> bytes:
