@@ -19,6 +19,19 @@ const blog = pino({ level: 'warn' })
 
 const MEDIA_TYPES = new Set(['imageMessage', 'documentMessage']) // after unwrap(): captioned documents are documentMessage
 const BUFFER_MAX = 60
+// the core refuses larger files (backend/soroka/formats.py MAX_FILE_SIZE): not downloaded into memory at all
+const MAX_FILE_BYTES = 100 * 1024 * 1024
+// file type of a document sent without a file name: a .docx named "file_X.bin" was unpacked as a zip archive
+const MIME_EXT = {
+  'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic',
+  'image/tiff': 'tiff', 'text/plain': 'txt', 'text/csv': 'csv', 'application/rtf': 'rtf', 'application/zip': 'zip',
+  'application/msword': 'doc', 'application/vnd.ms-excel': 'xls', 'application/vnd.ms-powerpoint': 'ppt',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+  'application/vnd.oasis.opendocument.text': 'odt', 'application/vnd.oasis.opendocument.spreadsheet': 'ods',
+  'application/vnd.oasis.opendocument.presentation': 'odp',
+}
 
 let sock = null
 let state = { status: 'starting', detail: '', qr: null }
@@ -191,12 +204,14 @@ async function pushAfterContext(chatId, entry) {
 async function ingestMedia({ fakeMsg, inner, chatId, chatName, origMsg, forced, forceReason, reg }) {
   const type = getContentType(inner)
   const body = inner[type] || {}
+  const size = Number(body.fileLength?.toNumber ? body.fileLength.toNumber() : body.fileLength || 0)
+  if (size > MAX_FILE_BYTES) { log.info({ id: fakeMsg.key.id, size }, 'file larger than the core accepts: not downloaded'); return }
   let buf
   try {
     buf = await downloadMediaMessage({ key: fakeMsg.key, message: inner }, 'buffer', {},
       { logger: blog, reuploadRequest: sock.updateMediaMessage })
   } catch (e) { log.error({ err: e.message, id: fakeMsg.key.id }, 'download failed'); return }
-  const ext = type === 'imageMessage' ? 'jpg' : 'bin'
+  const ext = type === 'imageMessage' ? 'jpg' : MIME_EXT[(body.mimetype || '').split(';')[0].trim().toLowerCase()] || 'bin'
   const filename = body.fileName || `${type === 'imageMessage' ? 'IMG' : 'file'}_${fakeMsg.key.id}.${ext}`
   const at = tsOf(origMsg)
   const ci = body.contextInfo || {}
@@ -403,4 +418,12 @@ if (!TOKEN) { log.error('CONNECTOR_TOKEN missing'); process.exit(1) }
 await refreshConfig()
 setInterval(refreshConfig, 5000) // also carries admin commands (unlink, leave), so keep it short
 setInterval(reportStatus, 20000)
+// after-context windows that ran out are dropped even when no further message arrives in their chat
+setInterval(() => {
+  const now = Date.now()
+  for (const [chatId, list] of pendingAfter) {
+    const live = list.filter(p => now <= p.deadline && p.remaining > 0)
+    if (live.length) pendingAfter.set(chatId, live); else pendingAfter.delete(chatId)
+  }
+}, 60000)
 start()
