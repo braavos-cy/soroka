@@ -400,7 +400,7 @@ def update_document(doc_id: int, body: DocPatch, request: Request, p: Principal 
 
 class BulkIn(BaseModel):
     ids: list[int]
-    action: str  # move | tag_add | tag_remove | trash | restore | reprocess
+    action: str  # move | tag_add | tag_remove | trash | restore | reprocess | rescue
     folder_id: int | None = None
     unfile: bool = False  # move: out of every folder ("Not in folders") instead of into folder_id
     tag_ids: list[int] = []
@@ -475,6 +475,14 @@ def bulk(body: BulkIn, request: Request, p: Principal = Depends(ui_user), db: DB
         # a few documents right away; a large selection goes to the backlog, so live uploads and edits come first
         _enqueue_reprocess(jobs, "default" if len(jobs) <= 20 else "low")
         return {"ok": True, "count": sum(1 for d in docs if d.trashed_at is None)}
+    elif body.action == "rescue":  # Rejected: the selection saved as documents, in one request
+        docs = [d for d in docs if d.status == "rejected"]
+        redo = {d.id: _rescue(db, d, p) for d in docs}
+        audit(db, p, "documents_rescued", ",".join(str(d.id) for d in docs), client_ip(request))
+        db.commit()
+        for i, pages in redo.items():
+            _enqueue_rescue(i, pages)
+        return {"ok": True, "count": len(docs)}
     else:
         raise HTTPException(400, "bad_action")
     db.flush()
@@ -488,12 +496,26 @@ def bulk(body: BulkIn, request: Request, p: Principal = Depends(ui_user), db: DB
 
 @router.post("/documents/{doc_id}/rescue")
 def rescue(doc_id: int, request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
-    """Rejected -> force-save as a document and run the full pipeline (§4.2, §4.3)."""
+    """Rejected -> force-save as a document (§4.2, §4.3)."""
     d = _get_doc(db, doc_id)
+    jobs = _rescue(db, d, p)
+    audit(db, p, "document_rescued", d.id, client_ip(request))
+    db.commit()
+    _enqueue_rescue(d.id, jobs)
+    return {"ok": True}
+
+
+def _rescue(db: DB, d: m.Document, p: Principal) -> list[int]:
+    """Marks every page of a rejected document as a document (by hand) and returns the pages that still have to
+    be processed; the caller commits, then _enqueue_rescue. A page that was processed to the end keeps its
+    result: the pipeline runs every step whatever acceptance says, and nothing after acceptance depends on it, so
+    only the decision changes (re-running such pages took seconds each, minutes for a selection). Pages stopped
+    or failed mid-way are processed from the start."""
+    from ..pipeline.runner import worst  # lazy, like stop_processing: keeps OpenCV out of API startup
     db.query(m.RejectedItem).filter_by(document_id=d.id).delete()
     if d.ingest_event:
         d.ingest_event.forced, d.ingest_event.force_reason = True, "rescue"
-    start = {}
+    redo = []
     for pid in current_page_ids(db, d):
         pg = db.get(m.Page, pid)
         rec = db.get(m.Recipe, pg.current_recipe_id)
@@ -501,15 +523,24 @@ def rescue(doc_id: int, request: Request, p: Principal = Depends(ui_user), db: D
         db.add(m.CorrectionLog(page_id=pid, document_id=d.id, stage="acceptance", auto_choice=acc.get("auto"),
                                user_choice="document", scores=acc.get("info", {}), user_id=p.user_id))
         add_version(db, pg, apply_edit(rec.data, "acceptance", {"value": "document"}), p.user_id, "rescue")
-        # finished pages re-run from acceptance (now forced); pages stopped mid-way start from the beginning
-        start[pid] = "acceptance" if pg.status == "ready" else "quality"
-        pg.status = "queued"  # finalize waits for all of them
+        if pg.status == "ready":
+            pg.rendered_recipe_id = pg.current_recipe_id  # the outputs are those of this recipe
+            pg.stages = {**(pg.stages or {}), "acceptance": {
+                **acc, "status": "done", "tier": "high", "method": "manual",
+                "info": {**(acc.get("info") or {}), "value": "document"}}}
+            pg.tier = worst(s.get("tier") for s in pg.stages.values() if s.get("status") != "skipped")
+        else:
+            pg.status = "queued"  # finalize waits for it
+            redo.append(pid)
     d.status = "processing"
-    audit(db, p, "document_rescued", d.id, client_ip(request))
-    db.commit()
-    for pid, stage in start.items():
-        enqueue_page(pid, stage, "high")
-    return {"ok": True}
+    return redo
+
+
+def _enqueue_rescue(doc_id: int, redo: list[int]) -> None:
+    for pid in redo:
+        enqueue_page(pid, "quality", "high")  # the last page job finalizes the document
+    if not redo:
+        enqueue_finalize(doc_id, "high")  # PDF, search index, status: well under a second
 
 
 @router.post("/documents/{doc_id}/reprocess")

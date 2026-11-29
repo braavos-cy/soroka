@@ -9,7 +9,7 @@ import UploadModal, { checkItems, dragVerdict, Item, itemsFromDrop, skippedMessa
 import { fmtMB, UpTask, useUploads } from '../components/uploads'
 import { DateRangeFilter, FileName, FolderMenu, fmtDate, PageThumb, Snippet, TagAdder, TagChips, TierBadge } from '../components/Pickers'
 import { Combo, Select, useDialog } from '../components/ui'
-import { ArchiveRestore, ArrowDownWideNarrow, ArrowUpNarrowWide, Ban, Files, Download, FileText, Folder as FolderIcon, LayoutGrid, List, Pause, Play, RefreshCw, SlidersHorizontal, TagIcon, Tags, Trash2, Upload as UploadIcon, X } from 'lucide-react'
+import { ArchiveRestore, ArrowDownWideNarrow, ArrowUpNarrowWide, Ban, Files, Download, FileText, Folder as FolderIcon, LayoutGrid, LifeBuoy, List, Pause, Play, RefreshCw, SlidersHorizontal, TagIcon, Tags, Trash2, Upload as UploadIcon, X } from 'lucide-react'
 
 const PAGE = 60
 const AUTO_MAX = 200 // documents loaded by scrolling alone; beyond that the Load more button
@@ -357,6 +357,8 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
     } catch (e: any) { toast(e.detail) }
   }
   const rescue = async (id: number) => { try { await api(`/api/documents/${id}/rescue`, { method: 'POST' }); load(); reload() } catch (e: any) { toast(e.detail) } }
+  /** Rejected: every selected document saved as a document, in one request (processed pages are not run again) */
+  const rescueSelected = () => bulk('rescue')
   /** Permanent deletion: the documents leave the list at once and the request runs behind it (it takes a while for
    *  many documents); on failure the list is reloaded with what is really still there. `all`: every document in the
    *  list goes (Empty trash), also those not loaded yet. */
@@ -545,6 +547,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
             <button onClick={() => bulk('reprocess')} title={t('reprocess')}><RefreshCw size={16} /> <span>{t('sel_reprocess')}</span></button>
             <button className="danger" onClick={() => bulk('trash')}><Trash2 size={16} /> <span>{t('to_trash')}</span></button>
           </>}
+          {view === 'rejected' && sel.size > 0 && <button onClick={rescueSelected}><LifeBuoy size={16} /> <span>{t('rescue')}</span></button>}
           {view === 'trash' && sel.size > 0 && <button onClick={() => bulk('restore')}><ArchiveRestore size={16} /> <span>{t('restore')}</span></button>}
           {(view === 'trash' || view === 'rejected') && sel.size > 0 && user.role === 'admin' && <button className="danger" onClick={() => purge([...sel])}><Trash2 size={16} /> <span>{t('purge')}</span></button>}
         </div>
