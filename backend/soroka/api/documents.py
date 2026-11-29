@@ -23,7 +23,7 @@ from ..search import (HIT_PARTS, build_tsquery, current_page_ids, exact_filters,
                       index_document, locate_hits, merge_hits, phrase_match, rank, split_hits)
 from ..purge import purge
 from ..storage import storage
-from .organize import subtree_ids
+from .organize import delete_folders, folder_doc_ids, move_folders, subtree_ids, tag_folders
 
 router = APIRouter(prefix="/api", tags=["documents"])
 
@@ -404,6 +404,9 @@ class BulkIn(BaseModel):
     folder_id: int | None = None
     unfile: bool = False  # move: out of every folder ("Not in folders") instead of into folder_id
     tag_ids: list[int] = []
+    # selected folders: moved (move), tagged themselves (tag_add, tag_remove), deleted with their documents going to
+    # Trash (trash), or standing for every document in them and their subfolders (reprocess)
+    folder_ids: list[int] = []
 
 
 def stop_processing(db: DB, *docs: m.Document) -> None:
@@ -423,10 +426,18 @@ def resume_processing(db: DB, d: m.Document) -> None:
 
 @router.post("/documents/bulk")
 def bulk(body: BulkIn, request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
-    docs = db.query(m.Document).filter(m.Document.id.in_(body.ids or [-1])).all()
+    folder_ids = list(dict.fromkeys(body.folder_ids))
+    ids = set(body.ids)
+    if folder_ids and body.action == "reprocess":
+        ids |= set(folder_doc_ids(db, folder_ids))
+    if folder_ids and body.action in ("tag_add", "tag_remove"):  # the folders themselves, not their documents
+        tag_folders(db, folder_ids, list(dict.fromkeys(body.tag_ids)), body.action == "tag_add")
+    docs = db.query(m.Document).filter(m.Document.id.in_(ids or [-1])).all()
     if body.action == "move":
         if not body.unfile and (body.folder_id is None or db.get(m.Folder, body.folder_id) is None):
             raise HTTPException(400, "folder_required")
+        if folder_ids:  # "Not in folders" for a folder: the top level
+            move_folders(db, p, client_ip(request), folder_ids, None if body.unfile else body.folder_id)
         for d in docs:
             d.folder_id = None if body.unfile else body.folder_id
     elif body.action in ("tag_add", "tag_remove"):
@@ -448,6 +459,8 @@ def bulk(body: BulkIn, request: Request, p: Principal = Depends(ui_user), db: DB
                 d.trashed_at, d.trashed_by = now(), p.user_id
         audit(db, p, "documents_trashed", ",".join(str(d.id) for d in docs), client_ip(request))
         stop_processing(db, *docs)  # processing stops in the trash (resumed on restore); all in one pass
+        if folder_ids:  # commits the documents' trashing with it
+            return {"ok": True, "count": len(docs) + delete_folders(db, p, client_ip(request), folder_ids)}
     elif body.action == "restore":
         restored = [d for d in docs if d.trashed_at is not None]
         for d in restored:
@@ -609,20 +622,39 @@ def download(doc_id: int, kind: str = "pdf", inline: bool = False, p: Principal 
 class ZipIn(BaseModel):
     ids: list[int]
     kind: str = "pdf"  # pdf | original | text
+    folder_ids: list[int] = []  # whole folders: their documents, in the zip under the folder's name and subfolders
 
 
 @router.post("/documents/download-zip")
 def download_zip(body: ZipIn, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     entries: list[tuple[str, str | bytes]] = []
-    for d in db.query(m.Document).filter(m.Document.id.in_(body.ids or [-1])).all():
-        name = f"{d.id}_{_safe_name(d.title)}"
+
+    def add(d: m.Document, prefix: str = "") -> None:
+        name = f"{prefix}{d.id}_{_safe_name(d.title)}"
         if body.kind == "pdf" and d.pdf_key:
             entries.append((name + ".pdf", d.pdf_key))
         elif body.kind == "text":
             entries.append((name + ".txt", (d.content or "").encode()))
         elif body.kind == "original":
             files = db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all()
-            entries += [(f"{name}/{f.filename}", f.blob_key) for f in files]
+            entries.extend((f"{name}/{f.filename}", f.blob_key) for f in files)
+
+    for d in db.query(m.Document).filter(m.Document.id.in_(body.ids or [-1])).all():
+        add(d)
+    if body.folder_ids:
+        folders = {f.id: f for f in db.query(m.Folder).all()}
+        for fid in dict.fromkeys(body.folder_ids):
+            if fid not in folders:
+                continue
+            for sub in subtree_ids(db, fid):  # each subfolder as a folder in the zip: "Selected/Sub/…"
+                parts, f = [], folders[sub]
+                while f.id != fid:
+                    parts.append(f.name)
+                    f = folders[f.parent_id]
+                prefix = "/".join(_safe_name(n) for n in [folders[fid].name, *reversed(parts)]) + "/"
+                for d in db.query(m.Document).filter(m.Document.folder_id == sub, m.Document.trashed_at.is_(None),
+                                                     m.Document.status != "rejected").all():
+                    add(d, prefix)
     return zip_response(entries, "documents.zip")
 
 

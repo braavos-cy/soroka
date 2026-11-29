@@ -117,12 +117,16 @@ export default function Sidebar() {
     const raw = e.dataTransfer.getData(DND)
     if (!raw) return
     const d = JSON.parse(raw)
+    // documents dragged from the list may come with subfolders selected there (d.folders); a folder dropped on
+    // "Not in folders" or All documents goes to the top level
+    const folderIds: number[] = (d.folders || []).filter((x: number) => x !== target)
     try {
       if (target === 'none') {
         if (d.type !== 'docs') return
-        await api('/api/documents/bulk', { body: { ids: d.ids, action: 'move', unfile: true } })
+        await api('/api/documents/bulk', { body: { ids: d.ids, folder_ids: folderIds, action: 'move', unfile: true } })
       }
-      else if (d.type === 'docs' && target != null) await api('/api/documents/bulk', { body: { ids: d.ids, action: 'move', folder_id: target } })
+      else if (d.type === 'docs' && target != null) await api('/api/documents/bulk', { body: { ids: d.ids, folder_ids: folderIds, action: 'move', folder_id: target } })
+      else if (d.type === 'docs' && folderIds.length) await api('/api/documents/bulk', { body: { ids: [], folder_ids: folderIds, action: 'move', unfile: true } })
       if (d.type === 'folder' && d.id !== target) await api(`/api/folders/${d.id}`, { method: 'PATCH', body: { move: true, parent_id: target } })
       reload(); window.dispatchEvent(new Event('soroka:reload'))
     } catch (err: any) { toast(err.detail) }

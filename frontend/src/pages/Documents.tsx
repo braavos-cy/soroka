@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { api, DocSummary, downloadFile } from '../api'
+import { api, DocSummary, downloadFile, Folder } from '../api'
 import { plural, useT } from '../i18n'
 import { folderPath, folderPaths, useStore } from '../store'
 import { DND, DND_DOCS } from '../components/Sidebar'
@@ -9,7 +9,7 @@ import UploadModal, { checkItems, dragVerdict, Item, itemsFromDrop, skippedMessa
 import { fmtMB, UpTask, useUploads } from '../components/uploads'
 import { DateRangeFilter, FileName, FolderMenu, fmtDate, PageThumb, Snippet, TagAdder, TagChips, TierBadge } from '../components/Pickers'
 import { Combo, Select, useDialog } from '../components/ui'
-import { ArchiveRestore, ArrowDownWideNarrow, ArrowUpNarrowWide, Ban, Files, Download, LayoutGrid, List, Pause, Play, RefreshCw, SlidersHorizontal, TagIcon, Tags, Trash2, Upload as UploadIcon, X } from 'lucide-react'
+import { ArchiveRestore, ArrowDownWideNarrow, ArrowUpNarrowWide, Ban, Files, Download, FileText, Folder as FolderIcon, LayoutGrid, List, Pause, Play, RefreshCw, SlidersHorizontal, TagIcon, Tags, Trash2, Upload as UploadIcon, X } from 'lucide-react'
 
 const PAGE = 60
 const AUTO_MAX = 200 // documents loaded by scrolling alone; beyond that the Load more button
@@ -28,6 +28,13 @@ type CardActs = {
   rescue: (id: number) => void; restore: (id: number) => void
 }
 
+/** A card's tag line, below its name. Always there, also without tags (an invisible chip holds its height): the name
+ *  and its counts stay in the same place on every card, tagged or not. */
+function CardTags({ ids }: { ids: number[] }) {
+  return <div className="card-tags">{ids.length > 0 ? <TagChips ids={ids} singleLine />
+    : <span className="chip" aria-hidden style={{ visibility: 'hidden' }}>&nbsp;</span>}</div>
+}
+
 /** A document in the grid (and in search results). Memoized: redrawn only when its document or selection changes. */
 const DocCard = memo(function DocCard({ d, selected, view, acts }: { d: DocSummary; selected: boolean; view: string; acts: CardActs }) {
   const { t, lang } = useT()
@@ -43,9 +50,89 @@ const DocCard = memo(function DocCard({ d, selected, view, acts }: { d: DocSumma
         </div>
         {view === 'rejected' && <button onClick={(e) => { e.stopPropagation(); acts.rescue(d.id) }}>{t('rescue')}</button>}
         {view === 'trash' && <button onClick={(e) => { e.stopPropagation(); acts.restore(d.id) }}>{t('restore')}</button>}
-        {d.tags.length > 0 && <div className="card-tags"><TagChips ids={d.tags} singleLine /></div>}
+        <CardTags ids={d.tags} />
       </div>
     </div>
+  )
+})
+
+/** What a subfolder card / row can do (one unchanging object, like CardActs). */
+type FolderActs = {
+  click: (id: number) => void; toggle: (id: number) => void
+  dragStart: (e: React.DragEvent, id: number) => void; drop: (e: React.DragEvent, id: number) => void
+  /** the drop highlight: kept by the page rather than set on the element by hand (a class set by hand stayed on
+   *  when the drag left without a dragleave: dropped elsewhere, Esc, the list redrawn under the pointer) */
+  over: (id: number | null) => void
+}
+
+/** Behaviour shared by a subfolder card and row: click (open or, while selecting, select), drag (itself, or the whole
+ *  selection when it is selected) and drop (documents and folders dropped on it go into it). */
+function folderProps(id: number, acts: FolderActs) {
+  const accept = (e: React.DragEvent) => {
+    e.preventDefault()
+    if (!Array.from(e.dataTransfer.types).includes(DND)) { e.dataTransfer.dropEffect = 'none'; return }
+    e.stopPropagation() // not the list's own file-drop handling
+    e.dataTransfer.dropEffect = 'move'
+    acts.over(id)
+  }
+  return {
+    'data-folder-id': id,
+    onClick: () => acts.click(id),
+    draggable: true,
+    onDragStart: (e: React.DragEvent) => acts.dragStart(e, id),
+    onDragEnter: accept,
+    onDragOver: accept,
+    onDragLeave: (e: React.DragEvent) => {
+      if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) acts.over(null)
+    },
+    onDrop: (e: React.DragEvent) => { acts.over(null); acts.drop(e, id) },
+  }
+}
+
+/** kids: how many folders are directly in it (f.count: how many documents are directly in it) */
+type FolderItemProps = { f: Folder; kids: number; selected: boolean; over: boolean; acts: FolderActs }
+
+/** What a subfolder holds directly (not counting its subfolders' contents): folders, then documents; none shown when 0. */
+function FolderCounts({ f, kids }: { f: Folder; kids: number }) {
+  const { t, lang } = useT()
+  return <>
+    {kids > 0 && <span className="pages-count" title={plural(t, lang, kids, 'pl_folders')}><FolderIcon size={13} />{kids}</span>}
+    {f.count > 0 && <span className="pages-count" title={plural(t, lang, f.count, 'pl_docs')}><FileText size={13} />{f.count}</span>}
+  </>
+}
+
+/** A subfolder of the folder shown, in the grid before its documents (as in a file explorer). */
+const FolderCard = memo(function FolderCard({ f, kids, selected, over, acts }: FolderItemProps) {
+  return (
+    <div className={'doc-card folder-card' + (selected ? ' sel' : '') + (over ? ' drop' : '')} title={f.name} {...folderProps(f.id, acts)}>
+      <input type="checkbox" className="chk" checked={selected} onClick={(e) => e.stopPropagation()} onChange={() => acts.toggle(f.id)} />
+      {/* a folder whose front flap leans forward slightly while hovered or while something is dragged over it (CSS) */}
+      <div className="thumb">
+        {/* the outline of the sidebar's folder icon; the flap lies on its front, its top edge showing only as it opens */}
+        <svg className="folder-svg" width="72" height="72" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.2} strokeLinecap="round" strokeLinejoin="round">
+          <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+          {/* sides and bottom always drawn (over the outline, which the flap's fill would half cover); the top edge fades in */}
+          <g className="flap">
+            <path d="M2 10v8a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-8" />
+            <path className="flap-top" d="M2 10h20" />
+          </g>
+        </svg>
+      </div>
+      <div className="body">
+        <div className="card-title"><span className="t">{f.name}</span><FolderCounts f={f} kids={kids} /></div>
+        <CardTags ids={f.tags} />
+      </div>
+    </div>
+  )
+})
+
+const FolderRow = memo(function FolderRow({ f, kids, selected, over, acts }: FolderItemProps) {
+  return (
+    <tr className={'folder-row' + (selected ? ' sel' : '') + (over ? ' drop' : '')} style={{ cursor: 'pointer' }} {...folderProps(f.id, acts)}>
+      <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={selected} onChange={() => acts.toggle(f.id)} /></td>
+      <td className="title-cell"><div className="card-title"><FolderIcon size={16} /><b>{f.name}</b><FolderCounts f={f} kids={kids} /></div></td>
+      <td /><td><TagChips ids={f.tags} /></td><td colSpan={3} />
+    </tr>
   )
 })
 
@@ -122,6 +209,7 @@ function UploadCard(p: UpProps) {
       </div>
       <div className="body">
         <div className="card-title"><FileName name={u.name} className="t" /></div>
+        <CardTags ids={[]} />
       </div>
     </div>
   )
@@ -151,6 +239,8 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const area = useRef<HTMLDivElement>(null)
   const [sel, setSel] = useState<Set<number>>(new Set())
   const [upSel, setUpSel] = useState<Set<string>>(new Set())
+  const [fSel, setFSel] = useState<Set<number>>(new Set()) // selected subfolders
+  const [dropOver, setDropOver] = useState<number | null>(null) // the subfolder something is dragged over
   const uploads = useUploads()
   const [upload, setUpload] = useState(false)
   const [showFilters, setShowFilters] = useState(false)
@@ -183,7 +273,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
     el.classList.add('flash')
     setTimeout(() => el.classList.remove('flash'), 1600)
   }, [hl, loc.key, items, total, loading, layout])
-  useEffect(() => { setSel(new Set()); setUpSel(new Set()) }, [params, view])
+  useEffect(() => { setSel(new Set()); setUpSel(new Set()); setFSel(new Set()) }, [params, view])
   // a selected document that left the list (dropped on Trash or into another folder, deleted in another tab) is no
   // longer selected: the selection bar and its actions must not act on documents that are not shown
   useEffect(() => {
@@ -199,7 +289,11 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   }, [load])
 
   const setParam = (k: string, v: string) => { const p = new URLSearchParams(params); v ? p.set(k, v) : p.delete(k); setParams(p) }
-  const { band, startBand } = useRubberBand(area, sel, upSel, setSel, setUpSel)
+  const nSel = sel.size + upSel.size + fSel.size
+  // while something is selected a click on a document or folder adds it to / removes it from the selection instead of opening it
+  const selecting = nSel > 0
+  const { band, startBand } = useRubberBand(area, sel, upSel, fSel, setSel, setUpSel, setFSel)
+  const folderToggle = (id: number) => setFSel((cur) => { const s = new Set(cur); s.has(id) ? s.delete(id) : s.add(id); return s })
   const toggle = (id: number) => setSel((cur) => { const s = new Set(cur); s.has(id) ? s.delete(id) : s.add(id); return s })
   const upToggle = (id: string) => { const s = new Set(upSel); s.has(id) ? s.delete(id) : s.add(id); setUpSel(s) }
   // uploads in progress: only in the main list, only those going to the folder shown; optional state filter
@@ -219,11 +313,11 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const stale = (() => { const q = query(); return q !== shownQuery.current && (isSearch(q) || isSearch(shownQuery.current)) })()
   const docsShown = upFilter || stale ? [] : items  // the upload filters show uploads only
   // everything the list shows (documents loaded so far and the uploads in it): the "Select all" link and Ctrl+A
-  const selectAll = () => { setSel(new Set(docsShown.map((d) => d.id))); setUpSel(new Set(upVisible.map((u) => u.id))) }
+  const selectAll = () => { setSel(new Set(docsShown.map((d) => d.id))); setUpSel(new Set(upVisible.map((u) => u.id))); setFSel(new Set(subfolders.map((f) => f.id))) }
   const selectAllNow = useRef(selectAll)
   selectAllNow.current = selectAll
   const selCount = useRef(0)
-  selCount.current = sel.size + upSel.size
+  selCount.current = sel.size + upSel.size + fSel.size
   // Ctrl+A selects everything shown; Esc clears the selection. Registered when the list opens, so before the
   // filter panel's Esc: with something selected, Esc only clears the selection (marked handled, so neither the
   // panel nor the page-wide search Esc acts on the same press); the next Esc closes the filters / ends the search
@@ -234,7 +328,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
       if (el?.matches('input, textarea, select, [contenteditable="true"]')) return // a field keeps its own keys
       if (e.key === 'Escape' && selCount.current > 0) {
         e.preventDefault()
-        setSel(new Set()); setUpSel(new Set())
+        setSel(new Set()); setUpSel(new Set()); setFSel(new Set())
         return
       }
       // e.code: the A key in any keyboard layout (Ф on the Russian one)
@@ -255,7 +349,12 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const upProps = (u: UpTask) => ({ task: u, selected: upSel.has(u.id), onToggle: () => upToggle(u.id),
     onPause: () => uploads.pause([u.id]), onResume: () => uploads.resume([u.id]), onCancel: () => cancelUploads([u.id]) })
   const bulk = async (action: string, extra: any = {}) => {
-    try { await api('/api/documents/bulk', { body: { ids: [...sel], action, ...extra } }); setSel(new Set()); load(); reload() } catch (e: any) { toast(e.detail) }
+    // folders sent to the trash are deleted (only their documents can be restored): asked first, as in the sidebar
+    if (action === 'trash' && fSel.size && !(await dlg.confirm({ title: t('to_trash') + '?', message: t('confirm_trash_folders'), ok: t('to_trash'), danger: true }))) return
+    try {
+      await api('/api/documents/bulk', { body: { ids: [...sel], folder_ids: [...fSel], action, ...extra } })
+      setSel(new Set()); setFSel(new Set()); load(); reload()
+    } catch (e: any) { toast(e.detail) }
   }
   const rescue = async (id: number) => { try { await api(`/api/documents/${id}/rescue`, { method: 'POST' }); load(); reload() } catch (e: any) { toast(e.detail) } }
   /** Permanent deletion: the documents leave the list at once and the request runs behind it (it takes a while for
@@ -283,9 +382,14 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   }
   const setLayoutP = (l: 'grid' | 'list') => { setLayout(l); try { localStorage.setItem('layout', l) } catch { /* */ } }
   const open = (d: DocSummary) => nav(`/doc/${d.id}${params.get('q') ? '?q=' + encodeURIComponent(params.get('q')!) : ''}`)
-  const dragStart = (e: React.DragEvent, d: DocSummary) => {
-    const ids = sel.has(d.id) ? [...sel] : [d.id]
-    e.dataTransfer.setData(DND, JSON.stringify({ type: 'docs', ids }))
+  const dragStart = (e: React.DragEvent, d: DocSummary) =>
+    startDrag(e, sel.has(d.id) ? [...sel] : [d.id], sel.has(d.id) ? [...fSel] : [])
+  const folderDragStart = (e: React.DragEvent, id: number) =>
+    startDrag(e, fSel.has(id) ? [...sel] : [], fSel.has(id) ? [...fSel] : [id])
+  /** documents and subfolders dragged from the list: moved into a folder (sidebar or a subfolder card), out of folders,
+   *  or to the trash */
+  const startDrag = (e: React.DragEvent, ids: number[], folderIds: number[]) => {
+    e.dataTransfer.setData(DND, JSON.stringify({ type: 'docs', ids, folders: folderIds }))
     e.dataTransfer.setData(DND_DOCS, '') // readable during the drag (data is not): lets Trash light up for documents only
     // documents are only ever moved (to a folder, out of folders, to the trash): with every effect allowed the browser
     // showed the "copy" cursor for a moment between two folders
@@ -295,10 +399,8 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
     const end = () => { document.body.classList.remove('dragging-docs'); window.removeEventListener('dragend', end, true); window.removeEventListener('drop', end, true) }
     window.addEventListener('dragend', end, true)
     window.addEventListener('drop', end, true)
-    if (ids.length > 1) setMultiDragImage(e, ids.length, (e.currentTarget as HTMLElement).querySelector('.thumb img'))
+    if (ids.length + folderIds.length > 1) setMultiDragImage(e, ids.length + folderIds.length, (e.currentTarget as HTMLElement).querySelector('.thumb img'))
   }
-  // while something is selected a click on a document adds it to / removes it from the selection instead of opening it
-  const selecting = sel.size + upSel.size > 0
   const activeFilters = FILTER_GROUPS.filter((g) => g.some((k) => params.get(k))).length
   const resetFilters = () => { const p = new URLSearchParams(params); FILTER_GROUPS.flat().forEach((k) => p.delete(k)); setParams(p) }
   // closing the filter panel (its button again, or Esc) also clears the filters it set
@@ -320,6 +422,34 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const unfiled = params.get('folder') === 'none' // "Not in folders"; uploads from here go to no folder (folderId null)
   const folderId = params.get('folder') && !unfiled ? Number(params.get('folder')) : null
   const heading = view === 'trash' ? t('trash') : view === 'rejected' ? t('rejected') : folderId ? folderPath(folders, folderId) : unfiled ? t('not_in_folders') : t('all_documents')
+  // the folder's own subfolders, shown before its documents like in a file explorer (not in a search or the
+  // upload-state filter, which show other things)
+  const subfolders = useMemo(() => view !== 'active' || folderId == null || params.get('q') || params.get('upload') ? []
+    : folders.filter((f) => f.parent_id === folderId).sort((a, b) => a.name.localeCompare(b.name)), [folders, folderId, view, params])
+  const kidCount = useMemo(() => { const n = new Map<number, number>(); folders.forEach((f) => f.parent_id != null && n.set(f.parent_id, (n.get(f.parent_id) || 0) + 1)); return n }, [folders])
+  // a selected folder that is no longer shown (deleted, moved elsewhere) is no longer selected
+  useEffect(() => {
+    const have = new Set(subfolders.map((f) => f.id))
+    setFSel((cur) => { const next = new Set([...cur].filter((id) => have.has(id))); return next.size === cur.size ? cur : next })
+  }, [subfolders])
+  // documents (or a folder) dropped on a subfolder card go into it, as on the folder in the sidebar
+  const dropOnFolder = async (e: React.DragEvent, target: number) => {
+    const raw = e.dataTransfer.getData(DND)
+    if (!raw) return
+    e.preventDefault(); e.stopPropagation()
+    const d = JSON.parse(raw)
+    try {
+      if (d.type === 'docs') {
+        const folderIds = (d.folders || []).filter((x: number) => x !== target) // not into itself
+        if (!d.ids.length && !folderIds.length) return
+        await api('/api/documents/bulk', { body: { ids: d.ids, folder_ids: folderIds, action: 'move', folder_id: target } })
+        setSel(new Set()); setFSel(new Set())
+      }
+      else if (d.type === 'folder' && d.id !== target) await api(`/api/folders/${d.id}`, { method: 'PATCH', body: { move: true, parent_id: target } })
+      else return
+      reload(); load()
+    } catch (err: any) { toast(err.detail) }
+  }
 
   // files dragged in from the computer and dropped anywhere on the list: uploaded into the folder shown (as the
   // dialog would with its defaults); only what can be uploaded (type, size), the rest is named in a message
@@ -355,19 +485,36 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
     click: (d) => actsNow.current.click(d), toggle: (id) => actsNow.current.toggle(id),
     dragStart: (e, d) => actsNow.current.dragStart(e, d), rescue: (id) => actsNow.current.rescue(id), restore: (id) => actsNow.current.restore(id),
   }), [])
+  const folderActsNow = useRef<FolderActs>(null as any)
+  folderActsNow.current = {
+    click: (id) => (selecting ? folderToggle(id) : setParam('folder', String(id))), toggle: (id) => folderToggle(id),
+    dragStart: folderDragStart, drop: dropOnFolder, over: setDropOver,
+  }
+  const folderActs = useMemo<FolderActs>(() => ({
+    click: (id) => folderActsNow.current.click(id), toggle: (id) => folderActsNow.current.toggle(id),
+    dragStart: (e, id) => folderActsNow.current.dragStart(e, id), drop: (e, id) => folderActsNow.current.drop(e, id),
+    over: (id) => folderActsNow.current.over(id),
+  }), [])
+  // the drop highlight goes when the drag ends anywhere (a drop elsewhere or Esc does not always send a dragleave)
+  useEffect(() => {
+    const off = () => setDropOver(null)
+    window.addEventListener('dragend', off, true)
+    window.addEventListener('drop', off, true)
+    return () => { window.removeEventListener('dragend', off, true); window.removeEventListener('drop', off, true) }
+  }, [])
   const paths = useMemo(() => folderPaths(folders), [folders]) // the Folder column: one map, not one per row
   const card = (d: DocSummary) => <DocCard key={d.id} d={d} selected={sel.has(d.id)} view={view} acts={acts} />
   return (
-    <div className={sel.size + upSel.size > 0 ? 'has-selection' : undefined} {...fileDrop}>
+    <div className={nSel > 0 ? 'has-selection' : undefined} {...fileDrop}>
       {/* the toolbar and the filter panel stay at the top while the list scrolls under them */}
       <div className="list-head">
       {/* while documents are selected the selection actions replace the regular toolbar (same place, same height) */}
-      <div className={'toolbar' + (sel.size + upSel.size > 0 ? ' selecting' : '')}>
-        {sel.size + upSel.size > 0 ? <>
-        <b>{sel.size + upSel.size} {t('selected')}</b>
+      <div className={'toolbar' + (nSel > 0 ? ' selecting' : '')}>
+        {nSel > 0 ? <>
+        <b>{nSel} {t('selected')}</b>
         <span className="spacer" />
         <button className="link" onClick={selectAll} title="Ctrl+A">{t('select_all')}</button>
-        <button className="link" onClick={() => { setSel(new Set()); setUpSel(new Set()) }}><X size={14} /> {t('clear_selection')}</button>
+        <button className="link" onClick={() => { setSel(new Set()); setUpSel(new Set()); setFSel(new Set()) }}><X size={14} /> {t('clear_selection')}</button>
         {/* desktop: on the right of the bar; phone: a bottom action bar in place of the tab bar */}
         <div className="sel-actions">
           {upSel.size > 0 && <>
@@ -375,11 +522,11 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
             <button onClick={() => uploads.resume([...upSel])}><Play size={16} /> <span>{t('up_resume')}</span></button>
             <button className="danger" onClick={() => cancelUploads([...upSel])}><X size={16} /> <span>{t('up_cancel')}</span></button>
           </>}
-          {view === 'active' && sel.size > 0 && <>
+          {view === 'active' && sel.size + fSel.size > 0 && <>
             <FolderMenu label={t('sel_move')} onPick={(f) => bulk('move', { folder_id: f })} />
             <TagAdder exclude={[]} icon={<TagIcon size={16} />} label={t('sel_tag_add')} onAdd={(id) => bulk('tag_add', { tag_ids: [id] })} />
             <TagAdder exclude={[]} icon={<Tags size={16} />} label={t('sel_tag_remove')} noCreate onAdd={(id) => bulk('tag_remove', { tag_ids: [id] })} />
-            <button onClick={() => downloadFile('/api/documents/download-zip', 'documents.zip', { ids: [...sel], kind: 'pdf' })}><Download size={16} /> <span>{t('sel_zip')}</span></button>
+            <button onClick={() => downloadFile('/api/documents/download-zip', 'documents.zip', { ids: [...sel], folder_ids: [...fSel], kind: 'pdf' })}><Download size={16} /> <span>{t('sel_zip')}</span></button>
             <button onClick={() => bulk('reprocess')} title={t('reprocess')}><RefreshCw size={16} /> <span>{t('sel_reprocess')}</span></button>
             <button className="danger" onClick={() => bulk('trash')}><Trash2 size={16} /> <span>{t('to_trash')}</span></button>
           </>}
@@ -429,7 +576,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
         </div></div>
       )}
       {upFilter && <div className="filters small">{t('up_filter_on')} <button className="link" onClick={() => setParam('upload', '')}><X size={13} /> {t('clear_selection')}</button></div>}
-      {!loading && !stale && docsShown.length === 0 && upVisible.length === 0 && <div className="page-pad muted">{t('nothing_found')}</div>}
+      {!loading && !stale && docsShown.length === 0 && upVisible.length === 0 && subfolders.length === 0 && <div className="page-pad muted">{t('nothing_found')}</div>}
       {(loading || stale) && searchMode && docsShown.length === 0 && <div className="page-pad muted">{t('loading')}</div>}
       {searchMode ? (
         /* search: one row per document — its card on the left, every place the words occur on the right */
@@ -446,6 +593,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
         </div>
       ) : layout === 'grid' ? (
         <div className="grid">
+          {subfolders.map((f) => <FolderCard key={'f' + f.id} f={f} kids={kidCount.get(f.id) || 0} selected={fSel.has(f.id)} over={dropOver === f.id} acts={folderActs} />)}
           {upVisible.map((u) => <UploadCard key={u.id} {...upProps(u)} />)}
           {docsShown.map(card)}
         </div>
@@ -454,6 +602,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
           <thead><tr><th style={{ width: 30 }}><input type="checkbox" checked={sel.size === items.length && items.length > 0} onChange={(e) => setSel(e.target.checked ? new Set(items.map((d) => d.id)) : new Set())} /></th>
             <th>{t('title')}</th><th>{t('folder')}</th><th>{t('tags')}</th><th>{t('source')}</th><th>{t('received')}</th><th>{t('status')}</th></tr></thead>
           <tbody>
+            {subfolders.map((f) => <FolderRow key={'f' + f.id} f={f} kids={kidCount.get(f.id) || 0} selected={fSel.has(f.id)} over={dropOver === f.id} acts={folderActs} />)}
             {upVisible.map((u) => <UploadRow key={u.id} {...upProps(u)} />)}
             {docsShown.map((d) => (
               <DocRow key={d.id} d={d} selected={sel.has(d.id)} view={view} folder={paths.get(d.folder_id) || ''} acts={acts} />
@@ -535,18 +684,20 @@ function useListPlace(area: React.RefObject<HTMLDivElement>, items: DocSummary[]
 }
 
 /** Rubber-band selection: press on empty space and drag; Ctrl/Shift adds to the selection, a plain click clears it. */
-function useRubberBand(area: React.RefObject<HTMLDivElement>, sel: Set<number>, upSel: Set<string>,
-  setSel: React.Dispatch<React.SetStateAction<Set<number>>>, setUpSel: React.Dispatch<React.SetStateAction<Set<string>>>) {
+function useRubberBand(area: React.RefObject<HTMLDivElement>, sel: Set<number>, upSel: Set<string>, fSel: Set<number>,
+  setSel: React.Dispatch<React.SetStateAction<Set<number>>>, setUpSel: React.Dispatch<React.SetStateAction<Set<string>>>,
+  setFSel: React.Dispatch<React.SetStateAction<Set<number>>>) {
   const [band, setBand] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
   const startBand = (e: React.MouseEvent) => {
     if (e.button !== 0 || !area.current) return
-    if ((e.target as HTMLElement).closest('[data-doc-id], [data-upload-id], button, input, a, thead, .dd-pop')) return
+    if ((e.target as HTMLElement).closest('[data-doc-id], [data-upload-id], [data-folder-id], button, input, a, thead, .dd-pop')) return
     const wrap = area.current
     const r0 = wrap.getBoundingClientRect()
     const sx = e.clientX - r0.left, sy = e.clientY - r0.top
     const additive = e.ctrlKey || e.metaKey || e.shiftKey
     const base = additive ? new Set(sel) : new Set<number>()
     const upBase = additive ? new Set(upSel) : new Set<string>()
+    const fBase = additive ? new Set(fSel) : new Set<number>()
     const scroller = wrap.closest('.content') as HTMLElement | null
     // every card's box relative to the list, measured once: scrolling moves the list and its cards together
     const boxes = <K,>(q: string, key: (el: HTMLElement) => K) => Array.from(wrap.querySelectorAll<HTMLElement>(q)).map((el) => {
@@ -555,6 +706,7 @@ function useRubberBand(area: React.RefObject<HTMLDivElement>, sel: Set<number>, 
     })
     const docBoxes = boxes('[data-doc-id]', (el) => Number(el.dataset.docId))
     const upBoxes = boxes('[data-upload-id]', (el) => el.dataset.uploadId!)
+    const fBoxes = boxes('[data-folder-id]', (el) => Number(el.dataset.folderId))
     const hit = <K,>(list: { key: K; x: number; y: number; w: number; h: number }[], from: Set<K>, x: number, y: number, w: number, h: number) => {
       const next = new Set(from)
       for (const b of list) if (b.x < x + w && b.x + b.w > x && b.y < y + h && b.y + b.h > y) next.add(b.key)
@@ -576,6 +728,8 @@ function useRubberBand(area: React.RefObject<HTMLDivElement>, sel: Set<number>, 
       const next = hit(docBoxes, base, x, y, w, h), upNext = hit(upBoxes, upBase, x, y, w, h)
       setSel((cur) => (same(cur, next) ? cur : next)) // unchanged selection: the list is not redrawn
       setUpSel((cur) => (same(cur, upNext) ? cur : upNext))
+      const fNext = hit(fBoxes, fBase, x, y, w, h)
+      setFSel((cur) => (same(cur, fNext) ? cur : fNext))
       if (scroller) {  // auto-scroll near the edges
         const sr = scroller.getBoundingClientRect()
         if (ev.clientY > sr.bottom - 40) scroller.scrollTop += 20
@@ -588,7 +742,7 @@ function useRubberBand(area: React.RefObject<HTMLDivElement>, sel: Set<number>, 
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
       setBand(null)
-      if (!moved && !additive) { setSel(new Set()); setUpSel(new Set()) }
+      if (!moved && !additive) { setSel(new Set()); setUpSel(new Set()); setFSel(new Set()) }
     }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)

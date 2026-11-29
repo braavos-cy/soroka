@@ -51,7 +51,7 @@ export async function downloadFile(path: string, filename: string, body?: any) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }
 
-export type Folder = { id: number; parent_id: number | null; name: string; is_system: boolean; count: number }
+export type Folder = { id: number; parent_id: number | null; name: string; is_system: boolean; count: number; tags: number[] }
 export type Tag = { id: number; name: string; color: string; count: number }
 export type User = { id: number; email: string; name: string; role: string; totp_enabled: boolean; ui_lang: string; include_subfolders?: boolean; must_change_password: boolean; is_active: boolean; last_login_at?: string; created_at?: string }
 export type DocSummary = {

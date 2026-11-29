@@ -12,7 +12,7 @@ const ReviewPage = lazy(() => import('./pages/Review'))
 const AdminPage = lazy(() => import('./pages/Admin'))
 const AccountPage = lazy(() => import('./pages/Account'))
 import { ReauthModal } from './components/Reauth'
-import { DialogProvider } from './components/ui'
+import { DialogProvider, useDialog } from './components/ui'
 import { UploadsProvider } from './components/uploads'
 import { PanelLeftClose, PanelLeftOpen, Bird, CircleUser, Files, History, ListChecks, LogOut, Menu, Search, Settings, ShieldX, Trash2, X } from 'lucide-react'
 
@@ -45,6 +45,7 @@ export default function App() {
 function Shell({ onLogout }: { onLogout: () => void }) {
   const { t } = useT()
   const { user, reviewCount, rejectedNew, toast, reload: reloadStore } = useStore()
+  const dlg = useDialog()
   useBlurOnOutsidePress()
   // documents dragged from the list onto the Trash tab go to the trash (no other tab takes drops)
   // Enter and over must both accept the drag, also when they come from the tab's icon or label: an unaccepted
@@ -65,12 +66,14 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       dropOff(e)
       if (!isDocDrag(e)) return
       e.preventDefault()
-      let ids: number[] = []
-      try { ids = JSON.parse(e.dataTransfer.getData(DND)).ids || [] } catch { return }
-      if (!ids.length) return
+      let ids: number[] = [], folders: number[] = []
+      try { const d = JSON.parse(e.dataTransfer.getData(DND)); ids = d.ids || []; folders = d.folders || [] } catch { return }
+      if (!ids.length && !folders.length) return
+      // folders are deleted (only their documents can be restored): asked first
+      if (folders.length && !(await dlg.confirm({ title: t('to_trash') + '?', message: t('confirm_trash_folders'), ok: t('to_trash'), danger: true }))) return
       try {
-        await api('/api/documents/bulk', { body: { ids, action: 'trash' } })
-        toast(`${t('dropped_to_trash')}: ${ids.length}`)
+        await api('/api/documents/bulk', { body: { ids, folder_ids: folders, action: 'trash' } })
+        toast(`${t('dropped_to_trash')}: ${ids.length + folders.length}`)
         reloadStore(); window.dispatchEvent(new Event('soroka:reload'))
       } catch (err: any) { toast(err.detail) }
     },

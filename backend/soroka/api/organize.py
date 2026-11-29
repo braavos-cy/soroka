@@ -26,8 +26,25 @@ def subtree_ids(db: DB, folder_id: int) -> list[int]:
 def list_folders(p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     counts = dict(db.query(m.Document.folder_id, func.count()).filter(
         m.Document.trashed_at.is_(None), m.Document.status != "rejected").group_by(m.Document.folder_id).all())
+    tags: dict[int, list[int]] = {}
+    for fid, tid in db.query(m.FolderTag.folder_id, m.FolderTag.tag_id).order_by(m.FolderTag.tag_id).all():
+        tags.setdefault(fid, []).append(tid)
     return [{"id": f.id, "parent_id": f.parent_id, "name": f.name, "is_system": f.is_system,
-             "count": counts.get(f.id, 0)} for f in db.query(m.Folder).order_by(m.Folder.name).all()]
+             "count": counts.get(f.id, 0), "tags": tags.get(f.id, [])}
+            for f in db.query(m.Folder).order_by(m.Folder.name).all()]
+
+
+def tag_folders(db: DB, fids: list[int], tag_ids: list[int], add: bool) -> None:
+    """Adds the tags to / removes them from the folders themselves (not the documents in them). Caller commits."""
+    if add:
+        valid_f = {i for (i,) in db.query(m.Folder.id).filter(m.Folder.id.in_(fids or [-1]))}
+        valid_t = {i for (i,) in db.query(m.Tag.id).filter(m.Tag.id.in_(tag_ids or [-1]))}
+        have = set(db.query(m.FolderTag.folder_id, m.FolderTag.tag_id).filter(
+            m.FolderTag.folder_id.in_(fids or [-1]), m.FolderTag.tag_id.in_(tag_ids or [-1])).all())
+        db.add_all([m.FolderTag(folder_id=f, tag_id=t) for f in valid_f for t in valid_t if (f, t) not in have])
+    else:
+        db.query(m.FolderTag).filter(m.FolderTag.folder_id.in_(fids or [-1]),
+                                     m.FolderTag.tag_id.in_(tag_ids or [-1])).delete(synchronize_session=False)
 
 
 class FolderIn(BaseModel):
@@ -96,23 +113,63 @@ def delete_folder(fid: int, request: Request, confirm: bool = False, p: Principa
     if f.is_system:
         raise HTTPException(400, "system_folder")
     ids = subtree_ids(db, fid)
-    docs = db.query(m.Document).filter(m.Document.folder_id.in_(ids)).all()
+    if not confirm:
+        active = db.query(func.count(m.Document.id)).filter(m.Document.folder_id.in_(ids),
+                                                            m.Document.trashed_at.is_(None)).scalar()
+        if active or len(ids) > 1:
+            raise HTTPException(409, f"not_empty:{active}")
+    return {"trashed": delete_folders(db, p, client_ip(request), [fid])}
+
+
+def delete_folders(db: DB, p: Principal, ip: str | None, fids: list[int]) -> int:
+    """Deletes the folders with everything under them; their documents go to Trash (restored without a folder).
+    Commits. Returns how many documents were trashed."""
+    folders = db.query(m.Folder).filter(m.Folder.id.in_(fids or [-1])).all()
+    if any(f.is_system for f in folders):
+        raise HTTPException(400, "system_folder")
+    trees = {f.id: set(subtree_ids(db, f.id)) for f in folders}
+    ids = set().union(*trees.values()) if trees else set()
+    docs = db.query(m.Document).filter(m.Document.folder_id.in_(ids or [-1])).all()
     active = [d for d in docs if d.trashed_at is None]
-    if (active or len(ids) > 1) and not confirm:
-        raise HTTPException(409, f"not_empty:{len(active)}")
+    trashed_in = {g: sum(1 for d in active if d.folder_id in t) for g, t in trees.items()}  # for the audit log
     for d in docs:
         d.folder_id = None
         if d.trashed_at is None:
             d.trashed_at, d.trashed_by = now(), p.user_id
-    db.query(m.RegisteredChat).filter(m.RegisteredChat.folder_id.in_(ids)).update(
+    db.query(m.RegisteredChat).filter(m.RegisteredChat.folder_id.in_(ids or [-1])).update(
         {"folder_id": None}, synchronize_session=False)
-    db.delete(f)
-    audit(db, p, "folder_deleted", fid, client_ip(request), name=f.name, trashed=len(active))
+    # a folder inside another one deleted here goes with it (the database removes subfolders)
+    for f in folders:
+        if not any(f.id in t for g, t in trees.items() if g != f.id):
+            db.delete(f)
+            audit(db, p, "folder_deleted", f.id, ip, name=f.name, trashed=trashed_in[f.id])
     db.commit()
     if active:  # like any trashing: processing stops (restore resumes it)
         from ..pipeline.runner import stop_processing_many  # lazy: keeps OpenCV out of API startup
         stop_processing_many(db, active)
-    return {"trashed": len(active)}
+    return len(active)
+
+
+def move_folders(db: DB, p: Principal, ip: str | None, fids: list[int], parent_id: int | None) -> None:
+    """Moves the folders under `parent_id` (None = top level). Caller commits."""
+    for f in db.query(m.Folder).filter(m.Folder.id.in_(fids or [-1])).all():
+        if f.is_system:
+            raise HTTPException(400, "system_folder")
+        if parent_id is not None and parent_id in subtree_ids(db, f.id):
+            raise HTTPException(400, "cycle")
+        if db.query(m.Folder).filter(m.Folder.parent_id.is_(None) if parent_id is None else m.Folder.parent_id == parent_id,
+                                     m.Folder.name == f.name, m.Folder.id != f.id).first():
+            raise HTTPException(409, "folder_exists")
+        f.parent_id = parent_id
+        db.flush()
+        audit(db, p, "folder_updated", f.id, ip, name=f.name, parent_id=parent_id)
+
+
+def folder_doc_ids(db: DB, fids: list[int]) -> list[int]:
+    """Every listed document (not trashed, not rejected) in the folders and their subfolders."""
+    ids = {i for fid in fids for i in subtree_ids(db, fid)}
+    return [d for (d,) in db.query(m.Document.id).filter(m.Document.folder_id.in_(ids or [-1]),
+            m.Document.trashed_at.is_(None), m.Document.status != "rejected").all()]
 
 
 # ---------------------------------------------------------------- tags
@@ -222,6 +279,9 @@ def merge_tags(body: MergeIn, request: Request, p: Principal = Depends(ui_user),
     docs = _tagged_doc_ids(db, src)
     db.execute(text("""INSERT INTO document_tag(document_id, tag_id)
                        SELECT document_id, :t FROM document_tag WHERE tag_id = ANY(:s)
+                       ON CONFLICT DO NOTHING"""), {"t": body.target_id, "s": src})
+    db.execute(text("""INSERT INTO folder_tag(folder_id, tag_id)
+                       SELECT folder_id, :t FROM folder_tag WHERE tag_id = ANY(:s)
                        ON CONFLICT DO NOTHING"""), {"t": body.target_id, "s": src})
     db.query(m.Tag).filter(m.Tag.id.in_(src)).delete(synchronize_session=False)
     _chats_retag(db, {s: body.target_id for s in src})

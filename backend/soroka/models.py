@@ -227,6 +227,13 @@ class DocumentTag(Base):
     tag_id: Mapped[int] = mapped_column(ForeignKey("tag.id", ondelete="CASCADE"), primary_key=True, index=True)
 
 
+class FolderTag(Base):
+    """A tag on a folder itself (shown on its card), not on the documents in it."""
+    __tablename__ = "folder_tag"
+    folder_id: Mapped[int] = mapped_column(ForeignKey("folder.id", ondelete="CASCADE"), primary_key=True)
+    tag_id: Mapped[int] = mapped_column(ForeignKey("tag.id", ondelete="CASCADE"), primary_key=True, index=True)
+
+
 # ---------------------------------------------------------------- documents
 class Document(Base):
     __tablename__ = "document"
