@@ -10,6 +10,7 @@ from .. import models as m
 from .. import appsettings, reactions
 from ..db import get_db, now
 from ..deps import Principal, audit, client_ip, connector, ingest_principal
+from ..formats import MAX_FILE_SIZE
 from ..ingest import InFile, IngestMeta, IngestRejected, ingest
 from ..search import index_document
 from . import uploads
@@ -44,7 +45,9 @@ async def ingest_files(request: Request, files: list[UploadFile] | None = File(N
     if not isinstance(ids, list):
         raise HTTPException(400, "bad_upload_ids")
     ids = [str(x) for x in ids]
-    in_files = [InFile(f.filename or "file", await f.read()) for f in (files or [])]
+    # a file over the limit is refused by its size (the upload is spooled to disk), not read into memory first
+    in_files = [InFile(f.filename or "file", b"", too_large=True) if (f.size or 0) > MAX_FILE_SIZE
+                else InFile(f.filename or "file", await f.read()) for f in (files or [])]
     # reading the uploaded files, hashing and storing them and the database work block: in a thread, so the API
     # keeps answering everyone else meanwhile (in the event loop a 100 MB upload froze every page for seconds,
     # far longer when the workers keep the disk busy)

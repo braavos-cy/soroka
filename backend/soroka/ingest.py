@@ -49,6 +49,7 @@ def with_extension(title: str, filename: str) -> str:
 class InFile:
     filename: str
     data: bytes
+    too_large: bool = False  # over MAX_FILE_SIZE: refused without its bytes ever being read (data is empty)
 
 
 @dataclass
@@ -171,7 +172,7 @@ def ingest(db: DB, meta: IngestMeta, files: list[InFile], uploaded_by: int | Non
     groups: dict[int | None, list[InFile]] = {}
     skipped: list[dict] = []
     for f in files:
-        if len(f.data) > MAX_FILE_SIZE:  # a zip too: it is not unpacked
+        if f.too_large or len(f.data) > MAX_FILE_SIZE:  # a zip too: it is not unpacked
             skipped.append({"filename": f.filename, "reason": "file_too_large"})
             continue
         kind, _ = sniff(f.filename, f.data)

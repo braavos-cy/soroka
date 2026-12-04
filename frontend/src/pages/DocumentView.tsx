@@ -114,7 +114,7 @@ export default function DocumentView() {
   const busy = page && ['queued', 'processing'].includes(page.status) || doc && ['queued', 'processing'].includes(doc.status)
   useEffect(() => {
     if (!busy) return
-    const i = setInterval(() => { loadPage(); loadDoc() }, 1500)
+    const i = setInterval(() => { if (!document.hidden) { loadPage(); loadDoc() } }, 2500)  // not in a background tab
     return () => clearInterval(i)
   }, [busy, loadPage, loadDoc])
   useEffect(() => { if (page && !busy) setPreview(null) }, [page?.updated_at])

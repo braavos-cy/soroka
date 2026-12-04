@@ -261,7 +261,7 @@ class Document(Base):
     trashed_at: Mapped[datetime | None] = ts(index=True)
     trashed_by: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = ts(default=now)
-    updated_at: Mapped[datetime] = ts(default=now, onupdate=now)
+    updated_at: Mapped[datetime] = ts(default=now, onupdate=now, index=True)
 
     tags: Mapped[list[Tag]] = relationship(secondary="document_tag", lazy="selectin")
     ingest_event: Mapped[IngestEvent | None] = relationship(lazy="joined")
@@ -295,7 +295,7 @@ class Page(Base):
     height: Mapped[int] = mapped_column(Integer, default=0)
     current_recipe_id: Mapped[int | None] = mapped_column(Integer)
     rendered_recipe_id: Mapped[int | None] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued|processing|ready|error
+    status: Mapped[str] = mapped_column(String(20), default="queued", index=True)  # queued|processing|ready|error
     error: Mapped[str] = mapped_column(Text, default="")
     tier: Mapped[str | None] = mapped_column(String(10))
     reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -310,7 +310,7 @@ class Page(Base):
     words_key: Mapped[str | None] = mapped_column(String(300))  # structured JSON (blocks/words/boxes)
     pipeline_version: Mapped[str] = mapped_column(String(20), default="")
     created_at: Mapped[datetime] = ts(default=now)
-    updated_at: Mapped[datetime] = ts(default=now, onupdate=now)
+    updated_at: Mapped[datetime] = ts(default=now, onupdate=now, index=True)
     file: Mapped[FileOriginal] = relationship(lazy="joined")
 
 

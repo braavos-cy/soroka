@@ -17,6 +17,9 @@ type Store = {
   updateUser: (patch: Partial<User>) => void
   toast: (msg: string) => void
 }
+
+// while the processing queues are busy, other open pages are told to reload at most this often
+const BUSY_RELOAD_MS = 20000
 export const StoreCtx = createContext<Store>(null as any)
 export const useStore = () => useContext(StoreCtx)
 
@@ -37,6 +40,7 @@ export function StoreProvider({ user: initialUser, children }: { user: User; chi
   const path = useRef(loc.pathname)
   path.current = loc.pathname
   const version = useRef<string | null>(null)
+  const lastReload = useRef(0)
   // reloaded whenever anything changes (each processing step too): a list that came back the same is not replaced
   const lastFolders = useRef<string | null>(null), lastTags = useRef<string | null>(null)
   const loadLists = useCallback(() => {
@@ -54,7 +58,14 @@ export function StoreProvider({ user: initialUser, children }: { user: User; chi
       if (s.tag_max_length) setTagMaxLen(s.tag_max_length)
       setDocTotal(Object.entries(s.documents || {}).filter(([k]) => k !== 'rejected').reduce((a, [, v]) => a + Number(v), 0))
       setUnfiledTotal(Number(s.unfiled) || 0)
-      if (version.current !== null && version.current !== s.version) { loadLists(); window.dispatchEvent(new Event('soroka:reload')) }
+      if (version.current !== null && version.current !== s.version) {
+        // while pages are being processed the fingerprint changes on nearly every poll: every open page reloaded
+        // its lists every 5 s. Then at most every BUSY_RELOAD_MS (the change is kept and picked up next time).
+        const busy = Object.values(s.queues || {}).some((n) => Number(n) > 0)
+        if (busy && Date.now() - lastReload.current < BUSY_RELOAD_MS) return
+        lastReload.current = Date.now()
+        loadLists(); window.dispatchEvent(new Event('soroka:reload'))
+      }
       version.current = s.version
     } catch { /* offline / logged out */ }
   }, [loadLists])

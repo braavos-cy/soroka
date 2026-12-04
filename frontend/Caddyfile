@@ -1,7 +1,12 @@
 {$SITE_ADDRESS:localhost} {
 	encode zstd gzip
+	# several files of up to 100 MB in one request (the extension, scripts); the UI sends files in chunks instead
 	request_body /api/ingest* {
-		max_size 2GB
+		max_size 1GB
+	}
+	# resumable upload chunks are at most 16 MB (backend/soroka/api/uploads.py MAX_CHUNK)
+	request_body /api/uploads/* {
+		max_size 20MB
 	}
 	header {
 		Strict-Transport-Security "max-age=31536000"
