@@ -171,8 +171,7 @@ export default function UploadModal({ folderId, onClose }: { folderId: number | 
       <label>{t('tags')}</label>
       <div className="row" style={{ gap: 6 }}><TagChips ids={tagIds} onRemove={(id) => setTagIds(tagIds.filter((x) => x !== id))} /><TagAdder exclude={tagIds} onAdd={(id) => setTagIds([...tagIds, id])} /></div>
       <div className="col" style={{ marginTop: 12 }}>
-        <label className="inline"><input type="radio" checked={!combine} onChange={() => setCombine(false)} />{t('one_doc_per_file')}</label>
-        <label className="inline"><input type="radio" checked={combine} onChange={() => setCombine(true)} />{t('one_doc_all')}</label>
+        <label className="inline toggle-row"><input type="checkbox" className="switch" checked={combine} onChange={(e) => setCombine(e.target.checked)} /><span>{t('combine_files')}</span></label>
         <label className="inline"><input type="checkbox" checked={low} onChange={(e) => setLow(e.target.checked)} />{t('bulk_low_priority')}</label>
       </div>
       <div className="row dlg-actions">
