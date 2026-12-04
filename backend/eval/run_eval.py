@@ -40,6 +40,11 @@ class FakeRun(R.PageRun):
         self.old_recipe = ""
         self.stages = {}
         self.run_id = "eval"
+        self.recipe_id = None
+        self.written, self.garbage = [], []
+
+    def put(self, key, data):  # nothing is stored
+        return key
 
     def candidates(self, stage, cands, chosen):
         pass
@@ -47,7 +52,7 @@ class FakeRun(R.PageRun):
 
 def _patch(orig_img):
     R.load_original = lambda page: orig_img
-    R._store_outputs = lambda page, img, pdf, structured, text, lang, ext, img_bytes=None: (
+    R._store_outputs = lambda run, page, img, text_pdf, structured, text, lang, ext, img_bytes=None: (
         setattr(page, "text", text), setattr(page, "language", lang))
     appsettings.get = lambda db, key: appsettings.DEFAULTS.get(key)
 
