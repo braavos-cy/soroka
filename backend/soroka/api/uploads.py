@@ -46,7 +46,7 @@ def _load(upload_id: str, p: Principal) -> tuple[dict, Path]:
     try:
         meta = json.loads(meta_path.read_text())
     except (OSError, ValueError):
-        raise HTTPException(404, "upload_not_found")
+        raise HTTPException(404, "upload_not_found") from None
     if meta["owner"] != _owner(p):
         raise HTTPException(404, "upload_not_found")
     return meta, _dir() / f"{upload_id}.part"

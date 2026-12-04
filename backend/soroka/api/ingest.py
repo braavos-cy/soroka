@@ -40,7 +40,7 @@ async def ingest_files(request: Request, files: list[UploadFile] | None = File(N
     try:
         ids = json.loads(upload_ids or "[]")
     except json.JSONDecodeError:
-        raise HTTPException(400, "bad_upload_ids")
+        raise HTTPException(400, "bad_upload_ids") from None
     if not isinstance(ids, list):
         raise HTTPException(400, "bad_upload_ids")
     ids = [str(x) for x in ids]
@@ -57,7 +57,7 @@ def _parse_meta(meta: str) -> IngestMeta:
     try:
         raw = json.loads(meta or "{}")
     except json.JSONDecodeError:
-        raise HTTPException(400, "bad_meta")
+        raise HTTPException(400, "bad_meta") from None
     if not isinstance(raw, dict):
         raise HTTPException(400, "bad_meta")
     out = {}
@@ -88,7 +88,7 @@ def _parse_meta(meta: str) -> IngestMeta:
                     raise TypeError(k)
                 v = str(v)
         except (TypeError, ValueError):
-            raise HTTPException(400, f"bad_meta:{k}")
+            raise HTTPException(400, f"bad_meta:{k}") from None
         out[k] = v
     return IngestMeta(**out)
 
@@ -104,7 +104,7 @@ def _ingest_sync(request: Request, p: Principal, db: DB, md: IngestMeta, ids: li
         if str(e) in ("unsupported_type", "file_too_large"):  # these uploads can never succeed: free the space
             for u in ids:
                 uploads.discard(u)
-        raise HTTPException(409, str(e))
+        raise HTTPException(409, str(e)) from None
     for u in ids:
         uploads.discard(u)
     if p.user:

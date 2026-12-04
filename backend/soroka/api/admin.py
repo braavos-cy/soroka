@@ -127,7 +127,7 @@ def put_settings(body: dict, request: Request, p: Principal = Depends(admin), db
     try:
         appsettings.set_many(db, body)
     except ValueError as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, str(e)) from None
     after = appsettings.all_settings(db)
     audit(db, p, "settings_changed", "", client_ip(request),
           changes={k: [before.get(k), v] for k, v in after.items() if before.get(k) != v})

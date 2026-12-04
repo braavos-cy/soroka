@@ -4,6 +4,7 @@ process_document: split sources into pages (stage 0), run every page, finalize.
 process_page:     run stages from `from_stage` on, keeping manual recipe values; render outputs.
 finalize_document: aggregate text/tier, acceptance outcome, combined searchable PDF, search index."""
 import contextlib
+import copy
 import io
 import json
 import logging
@@ -75,13 +76,15 @@ def clamav_scan(data: bytes) -> str | None:
 
 
 # ---------------------------------------------------------------- stage 0: split into pages
-def _new_page(db, fo: m.FileOriginal, index: int, kind: str, img: np.ndarray | None, photo: bool) -> m.Page:
+def _new_page(db, fo: m.FileOriginal, index: int, kind: str, img: np.ndarray | None, photo: bool,
+              written: list[str]) -> m.Page:
     p = m.Page(file_original_id=fo.id, source_index=index, kind=kind, pipeline_version=settings().pipeline_version)
     db.add(p)
     db.flush()
     if img is not None:
         data, ext = encode_image(img, photo)
         p.original_key = storage().put(f"pages/{p.id}/original.{ext}", data)
+        written.append(p.original_key)
         p.height, p.width = img.shape[:2]
     r = m.Recipe(page_id=p.id, version=1, data=normalize({}), note="initial")
     db.add(r)
@@ -91,6 +94,18 @@ def _new_page(db, fo: m.FileOriginal, index: int, kind: str, img: np.ndarray | N
 
 
 def split_document(db, doc: m.Document) -> list[int]:
+    """The document's pages, with their originals stored. Files are written before the commit: if it fails, they
+    are removed again (the page rows are rolled back, and their ids are never used again: the files were orphans)."""
+    written: list[str] = []
+    try:
+        return _split(db, doc, written)
+    except BaseException:
+        for k in written:
+            storage().delete(k)
+        raise
+
+
+def _split(db, doc: m.Document, written: list[str]) -> list[int]:
     page_ids = []
     kinds = set()
     for fid in doc.source_file_ids:
@@ -100,17 +115,18 @@ def split_document(db, doc: m.Document) -> list[int]:
         kinds.add(kind)
         if kind == "image":
             for i, img in enumerate(decode_images(data)):
-                page_ids.append(_new_page(db, fo, i, "image", img, fo.mime in PHOTO_MIMES).id)
+                page_ids.append(_new_page(db, fo, i, "image", img, fo.mime in PHOTO_MIMES, written).id)
         elif kind == "text":  # plain text: one page holding the whole text, nothing rendered
-            page_ids.append(_new_page(db, fo, 0, "text", None, False).id)
+            page_ids.append(_new_page(db, fo, 0, "text", None, False, written).id)
         elif kind in ("pdf", "office"):
             pdf = data
             if kind == "office":
                 pdf = office_to_pdf(data, fo.filename)
                 fo.rendition_key = storage().put(f"renditions/{fo.id}.pdf", pdf)
+                written.append(fo.rendition_key)
             # scanned pages are rendered later by their own page job (in parallel, one bitmap at a time)
             for pg in pdf_page_kinds(pdf, digital=kind == "office"):
-                page_ids.append(_new_page(db, fo, pg["index"], pg["kind"], None, False).id)
+                page_ids.append(_new_page(db, fo, pg["index"], pg["kind"], None, False, written).id)
     doc.file_type = kinds.pop() if len(kinds) == 1 else "mixed"
     v = m.DocumentVersion(document_id=doc.id, number=1, page_ids=page_ids, note="ingest")
     db.add(v)
@@ -179,11 +195,12 @@ class PageRun:
                                          run_id=self.run_id, pipeline_version=settings().pipeline_version))
 
 
-def _load_original(page: m.Page) -> np.ndarray:
-    if page.original_key is None:  # scanned PDF page, not rendered yet: render it now and keep it as the original
+def load_original(page: m.Page) -> np.ndarray:
+    """The page as it came in. Scanned PDF pages have no stored original: they are drawn from the PDF each time
+    (the same pixels every time, in about half a second). Stored as a lossless PNG, one was ~4 MB, ten times the
+    PDF page it came from. Photos and other images keep theirs: there is nothing to draw them from."""
+    if page.original_key is None:
         img = render_pdf_scan(source_pdf_bytes(page.file), page.source_index)
-        data, ext = encode_image(img, False)
-        page.original_key = storage().put(f"pages/{page.id}/original.{ext}", data)
         page.height, page.width = img.shape[:2]
         return img
     buf = np.frombuffer(storage().get(page.original_key), np.uint8)
@@ -355,11 +372,11 @@ def _process_image_page(db, page: m.Page, run: PageRun, forced: bool, rescue: li
     stages are estimated, manual ones taken from the recipe; `rescue`: crop candidates still to try when the chosen
     crop holds no text (see _rescue_candidates)."""
     rec = run.recipe
-    orig = _load_original(page)
+    orig = load_original(page)
     # 2. acceptance first, on the whole photo: one the classifier is sure is not a document is rejected here,
     # with nothing else done to it (no crop, no flattening, no OCR)
     gate = D.available()
-    if gate:
+    if gate and rescue is None:  # a rescue pass: same photo, the classifier's answer is already recorded
         _acceptance_stage(db, run, orig, None, 0.0, forced)
         if _gated_out(db, run, page, orig, forced):
             return
@@ -390,7 +407,12 @@ def _process_image_page(db, page: m.Page, run: PageRun, forced: bool, rescue: li
         acc = run.stages.get("acceptance", {}).get("info", {})
         sure_doc = acc.get("model_prob", 0.0) >= appsettings.get(db, "accept_doc_threshold")
         if result.get("real_words", 0) <= 2 and run.auto("crop") and not sure_doc:
-            alts = _rescue_candidates(run, rec["crop"]["quad"]) if rescue is None else rescue[1:]
+            if rescue is None:
+                alts = _rescue_candidates(run, rec["crop"]["quad"])
+                if alts:  # last: back to the first choice if no other crop finds text either
+                    alts.append({"restore": copy.deepcopy(rec["crop"]), "stage": copy.deepcopy(run.stages["crop"])})
+            else:
+                alts = rescue[1:]
             if alts:
                 return _process_image_page(db, page, run, forced, rescue=alts)
         _acceptance_with_ocr(db, run, result, C.paper_white(img))
@@ -425,6 +447,10 @@ def _crop_stage(run: PageRun, orig: np.ndarray, rescue: list | None) -> float:
     rec = run.recipe
     if rescue:  # another pass: no text inside the chosen page -> maybe the wrong boundary, try the next candidate
         alt = rescue[0]
+        if "restore" in alt:  # none of them found text either: the first choice it is
+            rec["crop"] = alt["restore"]
+            run.stages["crop"] = alt["stage"]
+            return alt["stage"]["info"].get("score", 0.5)
         quad, _ = C.refine_quad(orig, alt["quad"])
         rec["crop"].update({"quad": quad, "method": alt["method"], "mode": "quad", "polygon": None})
         run.set_auto_value("crop", quad)
@@ -595,10 +621,7 @@ def _consistency_stage(db, page: m.Page, run: PageRun, flat: np.ndarray, img: np
     angle = (rec["orientation"]["angle"] + turn) % 360
     rec["orientation"]["angle"] = angle
     run.record("orientation", "done", "low", "ocr_4_rotations", angle=angle, reopened=True, **info)
-    img = C.rotate90(flat, turn)
-    if not rec["deskew"]["manual"]:
-        rec["deskew"]["angle"], _, _ = C.estimate_deskew(img)
-    img = C.rotate_small(img, rec["deskew"]["angle"])
+    img = _deskew_stage(run, C.rotate90(flat, turn))  # the turned page straightened again (and recorded)
     result = _ocr_and_outputs(db, page, run, _cleaned(img, rec["cleanup"]))
     run.record("consistency", "done", "low", "valid_word_ratio", reopened_orientation=True,
                valid_ratio=result["valid_ratio"])
@@ -621,7 +644,7 @@ def page_base_image(page: m.Page, recipe: dict) -> np.ndarray:
     """The cropped page turned upright, before flattening (the image the flattening mesh is drawn on in the
     editor)."""
     r = normalize(recipe)
-    return C.rotate90(_page_base(_load_original(page), r["crop"]), r["orientation"]["angle"])
+    return C.rotate90(_page_base(load_original(page), r["crop"]), r["orientation"]["angle"])
 
 
 def _rescue_candidates(run: PageRun, chosen_quad: list, limit: int = 2) -> list[dict]:

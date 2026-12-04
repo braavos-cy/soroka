@@ -67,7 +67,7 @@ def create_folder(body: FolderIn, request: Request, p: Principal = Depends(ui_us
         db.flush()
     except IntegrityError:  # created at the same moment by another request (two uploads into one new folder)
         db.rollback()
-        raise HTTPException(409, "folder_exists")
+        raise HTTPException(409, "folder_exists") from None
     audit(db, p, "folder_created", f.id, client_ip(request), name=name)
     db.commit()
     return {"id": f.id}

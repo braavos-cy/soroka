@@ -33,11 +33,11 @@ def _ip_rate_limit(ip: str) -> None:
         raise HTTPException(429, "too_many_attempts")
 
 
-def _check_locked(db: DB, u: m.User, ip: str) -> None:
+def _check_locked(db: DB, u: m.User, ip: str, status: int = 423, detail: str = "account_locked") -> None:
     if u.locked_until and u.locked_until > now():
         audit(db, None, "login_locked", u.email, ip)
         db.commit()
-        raise HTTPException(423, "account_locked")
+        raise HTTPException(status, detail)
 
 
 def _failed_attempt(db: DB, u: m.User) -> None:
@@ -72,9 +72,11 @@ def login(body: LoginIn, request: Request, response: Response, db: DB = Depends(
     ip = client_ip(request)
     _ip_rate_limit(ip)
     u = db.query(m.User).filter(m.User.email == body.email.strip().lower()).one_or_none()
-    if u is not None:
-        _check_locked(db, u, ip)
     pw_ok = verify_password(u.password_hash if u is not None else _DUMMY_HASH, body.password)
+    if u is not None:
+        # answered like a wrong password (same answer, same time): a distinct "locked" told which e-mails have an
+        # account. Not "locked" only when the password is right either: that would let the lockout be bypassed.
+        _check_locked(db, u, ip, 401, "invalid_credentials")
     if u is None or not u.is_active or not pw_ok:
         if u is not None:
             _failed_attempt(db, u)

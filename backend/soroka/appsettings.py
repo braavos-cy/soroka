@@ -74,7 +74,7 @@ def set_many(db: DB, values: dict[str, Any]) -> None:
             else:
                 v = typ(v)
         except (TypeError, ValueError):
-            raise ValueError(f"bad_setting:{k}")
+            raise ValueError(f"bad_setting:{k}") from None
         if k in LIMITS:
             lo, hi = LIMITS[k]
             v = max(lo, min(hi, v))

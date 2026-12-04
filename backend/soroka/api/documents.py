@@ -79,7 +79,7 @@ def _date(s: str | None) -> datetime | None:
     try:
         return datetime.fromisoformat(s) if s else None
     except ValueError:
-        raise HTTPException(400, "bad_date")
+        raise HTTPException(400, "bad_date") from None
 
 
 def render_id(key: str | None) -> str | None:
@@ -739,9 +739,10 @@ def _original_thumb(pg: m.Page) -> str:
     """A small picture of the page as it came in (uncropped, unprocessed), for rejected documents: what was judged
     is the photo as a whole. Made on first request and kept beside the page's files (removed with them)."""
     import cv2  # lazy: OpenCV is not loaded at API startup
+    from ..pipeline.runner import load_original
     key = f"pages/{pg.id}/original-thumb.jpg"
     if not storage().exists(key):
-        img = cv2.imread(str(storage().path(pg.original_key)), cv2.IMREAD_COLOR)
+        img = load_original(pg)
         if img is None:
             raise HTTPException(404, "not_ready")
         h, w = img.shape[:2]
@@ -752,10 +753,22 @@ def _original_thumb(pg: m.Page) -> str:
     return key
 
 
+def _drawn_original(pg: m.Page) -> Response:
+    """A scanned PDF page as it came in, drawn from the PDF (no original is stored for it)."""
+    import cv2
+
+    from ..pipeline.runner import load_original
+    img = load_original(pg)
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    return Response(buf.tobytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
 @router.get("/pages/{page_id}/image")
 def page_image(page_id: int, variant: str = "render", p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     pg = _get_page(db, page_id)
-    if variant == "original_thumb" and pg.original_key:
+    if variant == "original" and pg.kind == "image" and not pg.original_key:
+        return _drawn_original(pg)
+    if variant == "original_thumb" and pg.kind == "image":
         key = _original_thumb(pg)
     else:
         key = {"render": pg.render_key, "thumb": pg.thumb_key, "original": pg.original_key or pg.render_key,
@@ -795,7 +808,7 @@ def flatten_source(page_id: int, p: Principal = Depends(ui_user), db: DB = Depen
     from ..pipeline.runner import page_base_image
     pg = _get_page(db, page_id)
     rec = db.get(m.Recipe, pg.current_recipe_id) if pg.current_recipe_id else None
-    if pg.kind != "image" or not pg.original_key:
+    if pg.kind != "image":
         raise HTTPException(404, "not_ready")
     img = page_base_image(pg, rec.data if rec else {})
     scale = min(1.0, 2000 / max(img.shape[:2]))
@@ -819,9 +832,9 @@ def get_page(page_id: int, p: Principal = Depends(ui_user), db: DB = Depends(get
         "stages_detail": pg.stages or {}, "text": pg.text,
         "has_image": bool(pg.render_key), "has_page_pdf": bool(pg.pdf_key),
         "render_url": f"/api/pages/{pg.id}/image?variant=render&v={render_id(pg.render_key) or ''}",
-        "original_url": f"/api/pages/{pg.id}/image?variant=original" if pg.original_key else None,
+        "original_url": f"/api/pages/{pg.id}/image?variant=original" if pg.kind == "image" else None,
         "flatten_source_url": (f"/api/pages/{pg.id}/flatten-source?v={rec.version if rec else 0}"
-                               if pg.kind == "image" and pg.original_key else None),
+                               if pg.kind == "image" else None),
     })
     return out
 
@@ -855,7 +868,7 @@ def edit_page(page_id: int, body: EditIn, request: Request, p: Principal = Depen
     try:
         new = apply_edit(rec.data, body.stage, body.value, body.reset)
     except ValueError as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, str(e)) from None
     st = (pg.stages or {}).get(body.stage, {})
     db.add(m.CorrectionLog(page_id=pg.id, stage=body.stage, auto_choice=st.get("auto"),
                            user_choice=None if body.reset else body.value,
