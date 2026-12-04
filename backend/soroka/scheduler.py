@@ -73,7 +73,8 @@ def retention(db) -> None:
 
 
 def cleanup_tmp(max_age: float = 24 * 3600) -> int:
-    """Zip downloads are written to DATA_DIR/tmp and deleted once sent; this removes any an API restart left behind."""
+    """Zip and PDF downloads are written to DATA_DIR/tmp and deleted once sent; this removes any left behind (an API
+    restart, a download broken off)."""
     n, cutoff = 0, time.time() - max_age
     for f in (Path(settings().data_dir) / "tmp").glob("*"):
         try:

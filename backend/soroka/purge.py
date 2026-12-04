@@ -27,7 +27,6 @@ def purge(db: DB, *docs: m.Document) -> None:
     file_ids = {fid for d in docs for fid in d.source_file_ids or []}
     ev_ids = {d.ingest_event_id for d in docs if d.ingest_event_id}
     for d in docs:
-        st.delete_prefix(f"documents/{d.id}")
         db.delete(d)
     db.flush()
     for fid in file_ids:

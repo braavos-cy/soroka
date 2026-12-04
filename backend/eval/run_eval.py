@@ -27,7 +27,7 @@ WORD = re.compile(r"[A-Za-zА-Яа-яЁё]{3,}")
 class FakePage:
     id = 0
     kind = "image"
-    render_key = thumb_key = pdf_key = words_key = None
+    render_key = thumb_key = text_pdf_key = words_key = None
     text = language = ""
 
 
@@ -46,7 +46,7 @@ class FakeRun(R.PageRun):
 
 
 def _patch(orig_img):
-    R._load_original = lambda page: orig_img
+    R.load_original = lambda page: orig_img
     R._store_outputs = lambda page, img, pdf, structured, text, lang, ext, img_bytes=None: (
         setattr(page, "text", text), setattr(page, "language", lang))
     appsettings.get = lambda db, key: appsettings.DEFAULTS.get(key)

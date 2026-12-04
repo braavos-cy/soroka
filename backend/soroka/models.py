@@ -254,7 +254,6 @@ class Document(Base):
     file_type: Mapped[str] = mapped_column(String(20), default="")  # image|pdf|office|mixed
     language: Mapped[str] = mapped_column(String(20), default="")
     source_platform: Mapped[str] = mapped_column(String(20), default="upload", index=True)
-    pdf_key: Mapped[str | None] = mapped_column(String(300))  # searchable PDF of current version
     content: Mapped[str] = mapped_column(Text, default="")  # OCR / extracted text (all pages)
     search_text: Mapped[str] = mapped_column(Text, default="")  # content + metadata, normalized
     search_vector: Mapped[Any] = mapped_column(TSVECTOR, nullable=True)
@@ -305,7 +304,9 @@ class Page(Base):
     language: Mapped[str] = mapped_column(String(20), default="")
     render_key: Mapped[str | None] = mapped_column(String(300))  # cleaned page image (jpg/png)
     thumb_key: Mapped[str | None] = mapped_column(String(300))
-    pdf_key: Mapped[str | None] = mapped_column(String(300))  # 1-page searchable pdf
+    # invisible OCR text of an image page (1-page PDF, no image): with render_key it makes the page's searchable
+    # PDF page, put together on download (pdfout.py)
+    text_pdf_key: Mapped[str | None] = mapped_column(String(300))
     words_key: Mapped[str | None] = mapped_column(String(300))  # structured JSON (blocks/words/boxes)
     pipeline_version: Mapped[str] = mapped_column(String(20), default="")
     created_at: Mapped[datetime] = ts(default=now)

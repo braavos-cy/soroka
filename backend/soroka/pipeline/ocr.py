@@ -61,13 +61,15 @@ def parse_tsv(tsv: str) -> list[dict]:
 
 
 def ocr(image_path: str, langs: str, dpi: int, want_pdf: bool = True, psm: int = 3) -> dict:
-    """One tesseract call -> TSV (words, boxes, confidences) and optionally a 1-page searchable PDF."""
+    """One tesseract call -> TSV (words, boxes, confidences) and optionally the page's text layer: a 1-page PDF
+    with the recognised text, invisible, where it is on the image, and not the image itself (it is kept once, as the
+    page's render; pdfout puts the two together when a PDF is downloaded)."""
     with tempfile.TemporaryDirectory() as d:
         base = os.path.join(d, "out")
         args = ["tesseract", image_path, base, "-l", langs, "--psm", str(psm), "--dpi", str(dpi),
                 "-c", "tessedit_create_tsv=1", "-c", "preserve_interword_spaces=1"]
         if want_pdf:
-            args += ["-c", "tessedit_create_pdf=1"]
+            args += ["-c", "tessedit_create_pdf=1", "-c", "textonly_pdf=1"]
         r = _run(args)
         if r.returncode != 0:
             raise RuntimeError("tesseract failed: " + r.stderr.decode(errors="replace")[-500:])

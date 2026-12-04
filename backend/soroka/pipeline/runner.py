@@ -2,10 +2,9 @@
 
 process_document: split sources into pages (stage 0), run every page, finalize.
 process_page:     run stages from `from_stage` on, keeping manual recipe values; render outputs.
-finalize_document: aggregate text/tier, acceptance outcome, combined searchable PDF, search index."""
-import contextlib
+finalize_document: aggregate text/tier, acceptance outcome, search index. (Searchable PDFs are put together when
+                   downloaded: pdfout.py.)"""
 import copy
-import io
 import json
 import logging
 import os
@@ -19,7 +18,6 @@ from datetime import timedelta
 
 import cv2
 import numpy as np
-import pikepdf
 from sqlalchemy import text as sa_text
 
 from .. import appsettings
@@ -160,7 +158,7 @@ class PageRun:
     def replace_files(self, page: m.Page) -> None:
         """The page's current output files are about to be replaced: delete them once this run is committed (or
         now, when this very run wrote them, e.g. the first OCR pass before a consistency re-run)."""
-        for k in (page.render_key, page.thumb_key, page.pdf_key, page.words_key):
+        for k in (page.render_key, page.thumb_key, page.text_pdf_key, page.words_key):
             if not k:
                 continue
             if k in self.written:
@@ -286,13 +284,9 @@ def _process_text_page(db, page: m.Page, run: PageRun) -> None:
     run.record("layout", "skipped", None, reason="phase2")
     run.record("consistency", "skipped", None)
     lang, _ = O.detect_language(text)
-    # single-page pdf copied from the source (keeps vector text)
-    buf = io.BytesIO()
-    with pikepdf.open(io.BytesIO(pdf)) as src, pikepdf.new() as out:
-        out.pages.append(src.pages[page.source_index])
-        out.save(buf)
-    _store_outputs(run, page, img, buf.getvalue(), {"words": words, "blocks": [], "width": img.shape[1],
-                                              "height": img.shape[0]}, text, lang, ".jpg")
+    # no PDF of its own: its PDF page is copied from the source when a PDF is downloaded (keeps the vector text)
+    _store_outputs(run, page, img, None, {"words": words, "blocks": [], "width": img.shape[1],
+                                          "height": img.shape[0]}, text, lang, ".jpg")
     run.record("outputs", "done", "high")
 
 
@@ -361,7 +355,7 @@ def _process_plain_text_page(page: m.Page, run: PageRun) -> None:
     for s in STAGES:
         run.record(s, "skipped", None, reason="plain_text_file", **({"encoding": enc} if s == "ocr" else {}))
     run.replace_files(page)
-    page.render_key = page.thumb_key = page.pdf_key = page.words_key = None
+    page.render_key = page.thumb_key = page.text_pdf_key = page.words_key = None
     page.width = page.height = 0
     page.text = text
     page.language = O.detect_language(text[:20000])[0]
@@ -431,7 +425,7 @@ def _gated_out(db, run: PageRun, page: m.Page, orig: np.ndarray, forced: bool) -
     th, _ = C.downscale(orig, 400)
     _, tb = cv2.imencode(".jpg", th, [cv2.IMWRITE_JPEG_QUALITY, 80])
     page.thumb_key = run.put(f"pages/{page.id}/thumb-{secrets.token_hex(4)}.jpg", tb.tobytes())
-    page.render_key = page.pdf_key = page.words_key = None
+    page.render_key = page.text_pdf_key = page.words_key = None
     page.text, page.language = "", ""
     return True
 
@@ -857,9 +851,10 @@ def _write_page_image(path: str, img: np.ndarray, dpi: int) -> None:
         im.save(path, dpi=(dpi, dpi), compress_level=3)
 
 
-def _store_outputs(run: PageRun, page: m.Page, img: np.ndarray, pdf: bytes, structured: dict, text: str,
+def _store_outputs(run: PageRun, page: m.Page, img: np.ndarray, text_pdf: bytes | None, structured: dict, text: str,
                    lang: str, ext: str, img_bytes: bytes | None = None) -> None:
-    """New output files under a new render id; the previous ones are deleted once the run is committed."""
+    """New output files under a new render id; the previous ones are deleted once the run is committed.
+    text_pdf: the OCR text layer (no image; see pdfout.py), None for a born-digital page."""
     v = secrets.token_hex(4)  # unique render id (cache busting)
     run.replace_files(page)
     if img_bytes is None:
@@ -870,38 +865,13 @@ def _store_outputs(run: PageRun, page: m.Page, img: np.ndarray, pdf: bytes, stru
     th, _ = C.downscale(img, 400)  # from the image in memory, not decoded again from the file
     _, tb = cv2.imencode(".jpg", th, [cv2.IMWRITE_JPEG_QUALITY, 80])
     page.thumb_key = run.put(f"pages/{page.id}/thumb-{v}.jpg", tb.tobytes())
-    page.pdf_key = run.put(f"pages/{page.id}/page-{v}.pdf", pdf)
+    page.text_pdf_key = run.put(f"pages/{page.id}/text-{v}.pdf", text_pdf) if text_pdf else None
     page.words_key = run.put(f"pages/{page.id}/words-{v}.json", json.dumps(structured, ensure_ascii=False).encode())
     page.text = text
     page.language = lang
 
 
 # ---------------------------------------------------------------- document level
-def build_document_pdf(db, doc: m.Document) -> None:
-    v = db.get(m.DocumentVersion, doc.current_version_id)
-    buf = io.BytesIO()
-    # the page PDFs stay open until the document PDF is saved (their pages are copied then), and are closed after:
-    # left open, every finalize of a long document kept all its page PDFs in the worker's memory
-    with contextlib.ExitStack() as stack:
-        out = stack.enter_context(pikepdf.new())
-        for pid in v.page_ids:
-            p = db.get(m.Page, pid)
-            if p and p.pdf_key and storage().exists(p.pdf_key):
-                src = stack.enter_context(pikepdf.open(io.BytesIO(storage().get(p.pdf_key))))
-                out.pages.extend(src.pages)
-        empty = len(out.pages) == 0
-        if not empty:
-            out.save(buf)
-    if empty:  # no page has a PDF (any more): no document PDF, not the previous version's
-        storage().delete(doc.pdf_key)
-        doc.pdf_key = None
-        return
-    old = doc.pdf_key
-    doc.pdf_key = storage().put(f"documents/{doc.id}/doc-{secrets.token_hex(4)}.pdf", buf.getvalue())
-    if old and old != doc.pdf_key:
-        storage().delete(old)
-
-
 def finalize_document(document_id: int) -> None:
     db = SessionLocal()
     try:
@@ -935,7 +905,6 @@ def finalize_document(document_id: int) -> None:
             reactions.on_finalized(db, doc)
             db.commit()
             return
-        build_document_pdf(db, doc)
         if doc.status != "rejected":
             doc.status = "error" if errors and len(errors) == len(pages) else "ready"
             doc.status_detail = f"{len(errors)} page(s) failed" if errors else ""

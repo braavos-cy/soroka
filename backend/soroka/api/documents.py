@@ -4,6 +4,8 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Callable
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -18,6 +20,7 @@ from .. import models as m
 from ..db import contains_pattern, get_db, now
 from ..deps import Principal, admin, audit, client_ip, ui_user
 from ..jobs import enqueue_document, enqueue_finalize, enqueue_page
+from ..pdfout import has_pdf, write_pdf
 from ..pipeline.recipe import add_version, apply_edit, default_recipe, normalize
 from ..search import (HIT_PARTS, build_tsquery, current_page_ids, exact_filters, exact_hit_filter, headlines_by_part,
                       index_document, locate_hits, merge_hits, phrase_match, rank, split_hits)
@@ -346,7 +349,7 @@ def get_document(doc_id: int, p: Principal = Depends(ui_user), db: DB = Depends(
     if d.status == "processing" and waiting_docs(db, [d.id]):
         out["status"] = "queued"
     out.update({
-        "status_detail": d.status_detail, "has_pdf": bool(d.pdf_key),
+        "status_detail": d.status_detail, "has_pdf": any(has_pdf(pages[i]) for i in ids if i in pages),
         # last change of the document or of any of its pages (page edits do not always touch the document row)
         "updated_at": max([d.updated_at, *(pg.updated_at for pg in pages.values())]),
         "pages": [page_summary(pages[i]) for i in ids if i in pages],
@@ -616,6 +619,22 @@ def _file_response(key: str, filename: str, mime: str, inline: bool = False):
                         content_disposition_type="inline" if inline else "attachment")
 
 
+def _pdf_response(pages: list[m.Page], filename: str, inline: bool = False):
+    """The searchable PDF of these pages, put together now (pdfout) and deleted once sent."""
+    path = write_pdf(pages)
+    if path is None:
+        raise HTTPException(404, "not_ready")
+    return FileResponse(path, media_type="application/pdf", filename=filename,
+                        content_disposition_type="inline" if inline else "attachment",
+                        background=BackgroundTask(os.unlink, path))
+
+
+def _current_pages(db: DB, d: m.Document) -> list[m.Page]:
+    ids = current_page_ids(db, d)
+    pages = {pg.id: pg for pg in db.query(m.Page).filter(m.Page.id.in_(ids or [-1])).all()}
+    return [pages[i] for i in ids if i in pages]
+
+
 @router.get("/files/{file_id}")
 def download_original(file_id: int, rendition: bool = False, inline: bool = False,
                       p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
@@ -637,9 +656,7 @@ def download(doc_id: int, kind: str = "pdf", inline: bool = False, p: Principal 
     d = _get_doc(db, doc_id)
     name = _safe_name(d.title)
     if kind == "pdf":
-        if not d.pdf_key:
-            raise HTTPException(404, "not_ready")
-        return _file_response(d.pdf_key, name + ".pdf", "application/pdf", inline)
+        return _pdf_response(_current_pages(db, d), name + ".pdf", inline)
     if kind == "text":
         return Response(d.content or "", media_type="text/plain; charset=utf-8",
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.txt"})
@@ -659,18 +676,23 @@ class ZipIn(BaseModel):
 
 @router.post("/documents/download-zip")
 def download_zip(body: ZipIn, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
-    entries: list[tuple[str, str | bytes]] = []
+    entries: list[tuple[str, ZipSource]] = []
 
     def add(d: m.Document, prefix: str = "") -> None:
         name = f"{prefix}{d.id}_{_safe_name(d.title)}"
-        if body.kind == "pdf" and d.pdf_key:
-            entries.append((name + ".pdf", d.pdf_key))
+        if body.kind == "pdf":  # put together while the zip is written, one at a time
+            entries.append((name + ".pdf", lambda d=d: write_pdf(_current_pages(db, d))))
         elif body.kind == "text":
             entries.append((name + ".txt", (d.content or "").encode()))
         elif body.kind == "original":
             files = db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all()
             entries.extend((f"{name}/{f.filename}", f.blob_key) for f in files)
 
+    _zip_entries(db, body, add)
+    return zip_response(entries, "documents.zip")
+
+
+def _zip_entries(db: DB, body: ZipIn, add) -> None:
     for d in db.query(m.Document).filter(m.Document.id.in_(body.ids or [-1])).all():
         add(d)
     if body.folder_ids:
@@ -687,7 +709,6 @@ def download_zip(body: ZipIn, p: Principal = Depends(ui_user), db: DB = Depends(
                 for d in db.query(m.Document).filter(m.Document.folder_id == sub, m.Document.trashed_at.is_(None),
                                                      m.Document.status != "rejected").all():
                     add(d, prefix)
-    return zip_response(entries, "documents.zip")
 
 
 # already compressed: stored in a zip as they are (deflating them again only costs time)
@@ -695,8 +716,13 @@ _PACKED = {".pdf", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", "
            ".xlsx", ".pptx", ".odt", ".ods", ".odp"}
 
 
-def zip_response(entries: list[tuple[str, str | bytes]], filename: str) -> FileResponse:
-    """A zip download of (name in the zip, storage key or the bytes themselves). Written to a temporary file in the
+# what goes into a zip: a storage key, the bytes themselves, or a function that makes a temporary file (a document's
+# PDF; None: nothing to add), deleted once added
+ZipSource = str | bytes | Callable[[], Path | None]
+
+
+def zip_response(entries: list[tuple[str, ZipSource]], filename: str) -> FileResponse:
+    """A zip download of (name in the zip, ZipSource). Written to a temporary file in the
     data volume, file by file (the whole zip used to be built in memory, every file read in whole); deleted once
     sent. Names that repeat get " (2)", " (3)" ..."""
     tmp_dir = storage().root / "tmp"
@@ -706,6 +732,14 @@ def zip_response(entries: list[tuple[str, str | bytes]], filename: str) -> FileR
         with os.fdopen(fd, "wb") as out, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             used: set[str] = set()
             for arcname, src in entries:
+                if callable(src):
+                    made = src()
+                    if made is not None:
+                        try:
+                            z.write(made, _unique_name(arcname, used), compress_type=zipfile.ZIP_STORED)
+                        finally:
+                            made.unlink(missing_ok=True)
+                    continue
                 arcname = _unique_name(arcname, used)
                 kind = zipfile.ZIP_STORED if os.path.splitext(arcname)[1].lower() in _PACKED else zipfile.ZIP_DEFLATED
                 if isinstance(src, bytes):
@@ -789,9 +823,7 @@ def page_download(page_id: int, kind: str = "image", name: str = "", p: Principa
     pg = _get_page(db, page_id)
     base = _safe_name(name or f"page-{pg.id}")
     if kind == "pdf":
-        if not pg.pdf_key:
-            raise HTTPException(404, "not_ready")
-        return _file_response(pg.pdf_key, base + ".pdf", "application/pdf")
+        return _pdf_response([pg], base + ".pdf")
     if kind == "image":
         if not pg.render_key:
             raise HTTPException(404, "not_ready")
@@ -830,7 +862,7 @@ def get_page(page_id: int, p: Principal = Depends(ui_user), db: DB = Depends(get
         "history": [{"id": v.id, "version": v.version, "manual": v.created_by is not None, "note": v.note,
                      "created_at": v.created_at, "current": rec is not None and v.id == rec.id} for v in versions],
         "stages_detail": pg.stages or {}, "text": pg.text,
-        "has_image": bool(pg.render_key), "has_page_pdf": bool(pg.pdf_key),
+        "has_image": bool(pg.render_key), "has_page_pdf": has_pdf(pg),
         "render_url": f"/api/pages/{pg.id}/image?variant=render&v={render_id(pg.render_key) or ''}",
         "original_url": f"/api/pages/{pg.id}/image?variant=original" if pg.kind == "image" else None,
         "flatten_source_url": (f"/api/pages/{pg.id}/flatten-source?v={rec.version if rec else 0}"
