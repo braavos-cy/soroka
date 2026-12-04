@@ -108,6 +108,11 @@ def pdf_page_images(data: bytes, index: int) -> list[tuple[np.ndarray, tuple[flo
                 shown = max(0.0, right - left) * max(0.0, top - bottom)
                 if shown < MIN_IMAGE_SHARE * pw * ph:
                     continue
+                # too small to hold text, told from its header before decoding: pdfium aborts the process (not
+                # an exception) taking the raw pixels of some tiny images (a 1x1 indexed fill stretched as a box)
+                md = obj.get_metadata()
+                if min(md.width, md.height) < MIN_IMAGE_PX:
+                    continue
                 try:  # the picture's own pixels (rendering it gives only its size as shown, at 72 dpi)
                     pil = obj.get_bitmap(render=False).to_pil()
                 except Exception:  # noqa: BLE001 - a format pdfium hands out only rendered

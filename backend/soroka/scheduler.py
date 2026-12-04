@@ -1,5 +1,5 @@
 """Periodic housekeeping: trash/rejected retention, storage-pressure rule, watched import dir,
-connector health alerts, expired sessions. Runs as its own small container."""
+connector health alerts, expired sessions, pages left processing by a job that died. Runs as its own small container."""
 import logging
 import shutil
 import smtplib
@@ -14,6 +14,7 @@ from .api.uploads import cleanup_stale as cleanup_stale_uploads
 from .config import settings
 from .db import SessionLocal, now
 from .ingest import InFile, IngestMeta, IngestRejected, ensure_folder_path, ingest
+from .pipeline.runner import fail_orphaned_pages
 from .purge import purge
 from .search import prune_vocabulary
 from .storage import storage
@@ -147,12 +148,16 @@ def connector_health(db) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    last_retention = last_vocabulary = 0.0
+    last_retention = last_vocabulary = last_orphans = 0.0
     while True:
         db = SessionLocal()
         try:
             watch_import_dir(db)
             connector_health(db)
+            if time.time() - last_orphans > 120:
+                last_orphans = time.time()
+                if n := fail_orphaned_pages(db):
+                    log.warning("%d page(s) left processing by a job that died marked failed", n)
             if time.time() - last_retention > 3600:
                 retention(db)
                 if n := cleanup_stale_uploads():

@@ -976,6 +976,40 @@ def _cancel_jobs(page_ids: set[int], doc_ids: set[int] = frozenset()) -> None:
                 log.warning("could not stop job %s", job_id, exc_info=True)
 
 
+ORPHAN_AFTER = timedelta(minutes=5)
+
+
+def fail_orphaned_pages(db) -> int:
+    """Pages left 'processing' with no job running them become 'error', and their documents are finalized. A job
+    whose process dies instead of raising (pdfium aborting on a broken image, the job timeout, a worker restarted
+    mid-job) never reaches the page's error handling: the page showed as processing forever. Returns how many."""
+    from rq.job import Job
+    from rq.registry import StartedJobRegistry
+
+    from ..jobs import queue, redis
+
+    pages = db.query(m.Page).filter(m.Page.status == "processing", m.Page.updated_at < now() - ORPHAN_AFTER).all()
+    if not pages:
+        return 0
+    running = set()
+    for name in ("high", "default", "low"):
+        ids = [i.split(":")[0] for i in StartedJobRegistry(queue=queue(name)).get_job_ids()]
+        for job in Job.fetch_many(ids, connection=redis()):
+            if job is not None and (job.func_name or "").endswith("process_page_job") and job.args:
+                running.add(job.args[0])
+    failed = [p for p in pages if p.id not in running]
+    doc_ids = set()
+    for p in failed:
+        log.error("page %s: processing stopped without a result (the job's process died)", p.id)
+        p.status, p.tier = "error", "low"
+        p.error = "Processing stopped unexpectedly (the worker process crashed or was stopped). Run it again."
+        doc_ids |= {d.id for d in _docs_of_page(db, p.id)}
+    db.commit()
+    for d in doc_ids:
+        finalize_document(d)
+    return len(failed)
+
+
 def _pages_in_active_docs(db, page_ids: set[int], exclude_docs: list[int]) -> set[int]:
     """Those of `page_ids` that a live document other than `exclude_docs` holds (looked up through the page_ids
     index: every live document's pages used to be listed on each trashing)."""
