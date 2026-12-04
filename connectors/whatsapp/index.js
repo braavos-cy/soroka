@@ -128,6 +128,24 @@ function setState(status, detail = '', qr = null) {
 }
 
 // ------------------------------------------------------------------ helpers
+// wrong secret words per private chat: {n, since}. ACTIVATION_TRIES within ACTIVATION_WINDOW_MS, then ignored
+const ACTIVATION_TRIES = 5
+const ACTIVATION_WINDOW_MS = 60 * 60 * 1000
+const activationTries = new Map()
+function activationBlocked(chatId) {
+  const a = activationTries.get(chatId)
+  if (a && Date.now() - a.since > ACTIVATION_WINDOW_MS) { activationTries.delete(chatId); return false }
+  return !!a && a.n >= ACTIVATION_TRIES
+}
+function activationFailed(chatId) {
+  const now = Date.now()
+  for (const [k, a] of activationTries) if (now - a.since > ACTIVATION_WINDOW_MS) activationTries.delete(k)
+  const a = activationTries.get(chatId) || { n: 0, since: now }
+  a.n += 1
+  activationTries.set(chatId, a)
+  if (a.n === ACTIVATION_TRIES) log.warn({ chatId }, 'too many wrong secret words: chat ignored for an hour')
+}
+
 function myJids() {
   const u = sock?.user
   if (!u) return new Set()
@@ -271,7 +289,10 @@ async function onMessage(msg) {
   // anybody could flood the archive. The word must be the whole message; the bot confirms with a reaction only.
   if (!isGroup && !reg) {
     const norm = (s) => s.split(/\s+/).filter(Boolean).join(' ').toLowerCase()
-    if (!config.privateCode || !text || norm(text) !== norm(config.privateCode)) return
+    if (!config.privateCode || !text) return
+    // anyone can message the bot: after a few wrong words a chat is not listened to for a while, the right word too
+    if (activationBlocked(chatId)) return
+    if (norm(text) !== norm(config.privateCode)) { activationFailed(chatId); return }
     try {
       await core('POST', '/api/connector/private-activate', { platform: PLATFORM, code: text, chat_id: chatId, chat_name: msg.pushName || '' })
       log.info({ chatId }, 'private chat activated')

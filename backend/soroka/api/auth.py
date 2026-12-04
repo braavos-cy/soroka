@@ -267,8 +267,9 @@ def change_password(body: PasswordIn, request: Request, p: Principal = Depends(c
         raise HTTPException(400, err)
     p.user.password_hash = hash_password(body.new_password)
     p.user.must_change_password = False
-    # revoke all other sessions
+    # revoke all other sessions, and the API tokens: a session taken over before the change could have made one
     db.query(m.Session).filter(m.Session.user_id == p.user.id, m.Session.id != p.session.id).delete()
+    revoke_tokens(db, p.user.id)
     audit(db, p, "password_changed", p.user.email, client_ip(request))
     db.commit()
     return {"ok": True}
@@ -308,6 +309,8 @@ def sessions(p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
 
 @router.delete("/sessions/{sid}")
 def revoke_session(sid: str, request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
+    if len(sid) < 16:  # the listed id is the first 16 characters: a shorter one matched (and revoked) many sessions
+        raise HTTPException(404)
     n = db.query(m.Session).filter(m.Session.user_id == p.user.id, m.Session.id.startswith(sid, autoescape=True)).delete(
         synchronize_session=False)
     audit(db, p, "session_revoked", sid, client_ip(request))
@@ -328,9 +331,20 @@ def tokens(p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
              "last_used_at": t.last_used_at, "revoked_at": t.revoked_at} for t in rows]
 
 
+def revoke_tokens(db: DB, user_id: int) -> int:
+    """Revoke every live API token of a user (password changed or reset). Caller commits."""
+    return db.query(m.ApiToken).filter(m.ApiToken.user_id == user_id, m.ApiToken.revoked_at.is_(None)).update(
+        {"revoked_at": now()}, synchronize_session=False)
+
+
 @router.post("/tokens")
 def create_token(body: TokenIn, request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     scopes = [s for s in body.scopes if s in ("ingest", "full")] or ["ingest"]
+    if p.session is None:  # a token never makes more tokens (a leaked one would otherwise outlive its revocation)
+        raise HTTPException(403, "session_required")
+    if "full" in scopes and not _recent_reauth(p.session):
+        # a full token is a login that skips 2FA and survives logout: as strong as the password itself
+        raise HTTPException(403, "reauth_required")
     raw = "sor_" + new_token(30)
     t = m.ApiToken(user_id=p.user.id, name=body.name[:200], token_hash=sha256(raw), prefix=raw[:10], scopes=scopes)
     db.add(t)

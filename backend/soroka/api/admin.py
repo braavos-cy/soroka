@@ -14,7 +14,7 @@ from ..deps import Principal, admin, admin_reauth, audit, client_ip, require_rea
 from ..jobs import queue_lengths
 from ..security import check_password_policy, hash_password
 from ..storage import storage
-from .auth import user_out
+from .auth import revoke_tokens, user_out
 from .documents import zip_response
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -43,6 +43,8 @@ def create_user(body: UserIn, request: Request, p: Principal = Depends(admin), d
         raise HTTPException(409, "user_exists")
     if err := check_password_policy(body.password, email):
         raise HTTPException(400, err)
+    if body.role == "admin":
+        require_reauth(p)  # a new admin is as strong as making someone admin (role change asks for it too)
     u = m.User(email=email, name=body.name[:200], role="admin" if body.role == "admin" else "user",
                password_hash=hash_password(body.password), must_change_password=True)
     db.add(u)
@@ -91,6 +93,7 @@ def update_user(uid: int, body: UserPatch, request: Request, p: Principal = Depe
             raise HTTPException(400, err)
         u.password_hash, u.must_change_password = hash_password(body.password), True
         db.query(m.Session).filter_by(user_id=u.id).delete()
+        revoke_tokens(db, u.id)
         changes["password_reset"] = True
     if body.unlock:
         u.locked_until, u.failed_logins = None, 0
@@ -169,6 +172,9 @@ def connectors(p: Principal = Depends(admin), db: DB = Depends(get_db)):
     return out
 
 
+PRIVATE_CODE_MIN_LEN = 12
+
+
 class PrivateCodeIn(BaseModel):
     code: str = ""
 
@@ -181,6 +187,9 @@ def set_private_code(platform: str, body: PrivateCodeIn, request: Request, p: Pr
     if platform not in m.BOT_PLATFORMS:
         raise HTTPException(404)
     code = " ".join(body.code.split())[:100]
+    if code and len(code) < PRIVATE_CODE_MIN_LEN:
+        # anyone who can message the bot can try words: a short one is guessed
+        raise HTTPException(400, "private_code_too_short")
     key = appsettings.private_code_key(platform)
     row = db.get(m.Setting, key)
     if row is None:

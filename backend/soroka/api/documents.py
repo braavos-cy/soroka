@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session as DB
 from .. import appsettings
 from .. import models as m
 from ..db import contains_pattern, get_db, now
-from ..deps import Principal, admin, audit, client_ip, ui_user
+from ..deps import Principal, admin_reauth, audit, client_ip, ui_user
 from ..jobs import enqueue_document, enqueue_finalize, enqueue_page
 from ..pdfout import has_pdf, write_pdf
 from ..pipeline.recipe import add_version, apply_edit, default_recipe, normalize
@@ -577,7 +577,7 @@ def _enqueue_reprocess(jobs: list[tuple[str, int]], priority: str) -> None:
 
 
 @router.delete("/documents/{doc_id}")
-def purge_document(doc_id: int, request: Request, p: Principal = Depends(admin), db: DB = Depends(get_db)):
+def purge_document(doc_id: int, request: Request, p: Principal = Depends(admin_reauth), db: DB = Depends(get_db)):
     """Permanent deletion incl. derived data, renditions, index entries and context (GDPR, §12)."""
     d = _get_doc(db, doc_id)
     purge(db, d)
@@ -591,7 +591,7 @@ class PurgeIn(BaseModel):
 
 
 @router.post("/documents/purge")
-def purge_documents(body: PurgeIn, request: Request, p: Principal = Depends(admin), db: DB = Depends(get_db)):
+def purge_documents(body: PurgeIn, request: Request, p: Principal = Depends(admin_reauth), db: DB = Depends(get_db)):
     """Permanent deletion of several documents in one request (the selection in Trash / Rejected)."""
     docs = db.query(m.Document).filter(m.Document.id.in_(body.ids or [-1])).all()
     purge(db, *docs)  # all at once, not per document
@@ -602,7 +602,7 @@ def purge_documents(body: PurgeIn, request: Request, p: Principal = Depends(admi
 
 
 @router.post("/trash/empty")
-def empty_trash(request: Request, p: Principal = Depends(admin), db: DB = Depends(get_db)):
+def empty_trash(request: Request, p: Principal = Depends(admin_reauth), db: DB = Depends(get_db)):
     docs = db.query(m.Document).filter(m.Document.trashed_at.is_not(None)).all()
     purge(db, *docs)
     audit(db, p, "trash_emptied", "", client_ip(request), count=len(docs))
@@ -641,9 +641,21 @@ def download_original(file_id: int, rendition: bool = False, inline: bool = Fals
     fo = db.get(m.FileOriginal, file_id)
     if fo is None:
         raise HTTPException(404)
+    _refuse_infected(db, file_ids=[fo.id])
     if rendition and fo.rendition_key:
         return _file_response(fo.rendition_key, os.path.splitext(fo.filename)[0] + ".pdf", "application/pdf", inline)
     return _file_response(fo.blob_key, fo.filename, fo.mime, inline)
+
+
+def _refuse_infected(db: DB, docs: list[m.Document] = (), file_ids: list[int] = ()) -> None:
+    """Files a malware scan flagged are kept (for the record, and purged with their document) but never downloaded."""
+    if any(d.status == "infected" for d in docs):
+        raise HTTPException(403, "document_infected")
+    for fid in file_ids:
+        hit = db.query(m.Document.id).filter(m.Document.status == "infected",
+                                             m.Document.source_file_ids.op("@>")(func.jsonb_build_array(fid))).first()
+        if hit is not None:
+            raise HTTPException(403, "document_infected")
 
 
 def _safe_name(s: str) -> str:
@@ -661,6 +673,7 @@ def download(doc_id: int, kind: str = "pdf", inline: bool = False, p: Principal 
         return Response(d.content or "", media_type="text/plain; charset=utf-8",
                         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.txt"})
     if kind == "original":
+        _refuse_infected(db, docs=[d])
         files = db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all()
         if len(files) == 1:
             return _file_response(files[0].blob_key, files[0].filename, files[0].mime)
@@ -685,6 +698,8 @@ def download_zip(body: ZipIn, p: Principal = Depends(ui_user), db: DB = Depends(
         elif body.kind == "text":
             entries.append((name + ".txt", (d.content or "").encode()))
         elif body.kind == "original":
+            if d.status == "infected":  # left out: malware is never handed out
+                return
             files = db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all()
             entries.extend((f"{name}/{f.filename}", f.blob_key) for f in files)
 
