@@ -18,3 +18,4 @@ pillow-heif==0.22.0
 pypdfium2==4.30.0
 pikepdf==9.4.2
 onnxruntime==1.20.1
+pytest==8.3.4  # backend/tests: run by deploy/update.sh before every deploy

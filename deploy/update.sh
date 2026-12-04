@@ -20,7 +20,11 @@ fi
 echo "deploying $(git log -1 --format='%h %s' "$target")"
 git reset -q --hard "$target"
 backend/models/ensure.sh   # page models image, built only when missing (keeps torch out of every build)
-docker compose up -d --build --remove-orphans
+docker compose build
+# the unit tests (backend/tests) in the new image: a failure stops here, production keeps running the previous
+# version, and the next run (a minute later) tries again, so a fix pushed to main deploys by itself
+docker compose run --rm --no-deps api python -m pytest -q -p no:cacheprovider tests
+docker compose up -d --remove-orphans
 echo "$target" > "$STATE"
 docker image prune -f >/dev/null
 docker builder prune -f --filter until=168h >/dev/null   # build cache not used for a week

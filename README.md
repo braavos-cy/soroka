@@ -27,11 +27,22 @@ Restart `./dev.sh` only after changing `requirements.txt`, `package.json` or a D
 The UI shows `vMAJOR.MINOR.PATCH` next to the logo (`frontend/src/version.ts`). **Every commit bumps it** and
 includes the bump: major for big changes, minor for features, patch for fixes and small things. Rules: [CLAUDE.md](CLAUDE.md).
 
+## Tests
+
+Unit tests (no database needed), in the backend image:
+
+```sh
+docker compose build api && docker compose run --rm --no-deps api python -m pytest -q -p no:cacheprovider tests
+```
+
+Auto-deploy runs them on every new commit and does not deploy one that fails them.
+
 ## Production (auto-deploy)
 
 Production runs from `/opt/soroka` (separate from any dev checkout) and redeploys itself: a systemd timer checks
 GitHub every minute and, when `main` has a new commit, runs `deploy/update.sh` (`git reset` to `origin/main` +
-`docker compose up -d --build`). The old containers keep serving until the new build is done; a failed build is retried.
+`docker compose up -d --build`). The old containers keep serving until the new build is done and the unit tests
+(`backend/tests`) have passed in it; a failed build or test is retried.
 Containers restart automatically (`restart: unless-stopped`, Docker starts on boot).
 
 ```sh
