@@ -44,6 +44,9 @@ deploy/install.sh                         # Docker, auto-deploy timer, daily bac
 * Pause auto-deploy: `sudo systemctl stop soroka-update.timer` (`start` to resume)
 * Ports 80 and 443 must be open in the cloud firewall; Caddy gets and renews the Let's Encrypt certificate itself.
 * Never edit files in `/opt/soroka` (other than `.env`) — they're overwritten on the next deploy.
+* Whatever reaches `main` on GitHub is built and run as root within a minute: whoever can push to `main` controls the
+  server. Turn on branch protection for `main` (no force pushes, no deletion) and 2FA on every GitHub account with
+  write access, and keep deploy keys read-only.
 
 ## Run (manual)
 
@@ -54,6 +57,10 @@ docker compose up -d --build
 # optional malware scanning: set CLAMAV_HOST=clamav in .env, then
 docker compose --profile security up -d
 ```
+
+ClamAV scans files up to its `StreamMaxLength` (25 MB by default); larger files are processed unscanned and
+noted in the audit log (`malware_scan_skipped`). To scan uploads up to the 100 MB limit, mount a `clamd.conf` with
+`StreamMaxLength 110M` into the `clamav` container.
 
 * UI: `https://<SITE_ADDRESS>` (locally `https://localhost:8443`). Locally, trust Caddy's CA instead of clicking through
   the warning — browsers disable password saving/suggestions on pages with certificate errors:
@@ -90,7 +97,9 @@ protocol automatically and cannot be disabled.
 ### Backup & restore
 `deploy/backup.sh` (cron daily) dumps Postgres, snapshots the files volume (`files-<ts>/`: a full copy in which
 files unchanged since the previous snapshot are hard links, so each day only costs what changed) and archives the
-WhatsApp session volume. The backups are on the same disk as the data: copy them elsewhere to survive a lost disk.
+WhatsApp session volume. The backups are on the same disk as the data: set `BACKUP_REMOTE` in `.env` (an rsync-over-ssh
+target, e.g. `backup@nas:/srv/soroka`, with key-based login for root) and each run also copies them there, so a lost
+disk or server does not take the backups with it.
 Restore: `docker compose down`; recreate volumes; `rsync -a files-<ts>/ <soroka_files mountpoint>/` (older
 backups: `tar xzf files-*.tgz` into `soroka_files`);
 `docker compose up -d db`; `docker compose exec -T db pg_restore -U soroka -d soroka --clean < db-*.dump`; `docker compose up -d`.
