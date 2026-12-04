@@ -3,6 +3,17 @@
 import { createContext, forwardRef, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, Plus, Search, X } from 'lucide-react'
+
+/** Makes a clickable non-button element reachable and usable by keyboard (Tab, then Enter or Space) and announced
+ *  as a button: spread after its onClick, with the same action. */
+export function pressable(action: () => void) {
+  return {
+    role: 'button', tabIndex: 0,
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); action() }
+    },
+  }
+}
 import { useT } from '../i18n'
 import { Modal } from './Reauth'
 

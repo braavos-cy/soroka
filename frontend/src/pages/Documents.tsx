@@ -8,7 +8,7 @@ import { setMultiDragImage } from '../components/dragGhost'
 import UploadModal, { checkItems, dragVerdict, Item, itemsFromDrop, skippedMessage, toUploads } from '../components/Upload'
 import { fmtMB, UpTask, useUploads } from '../components/uploads'
 import { DateRangeFilter, FileName, FolderMenu, fmtDate, PageThumb, Snippet, TagAdder, TagChips, TierBadge } from '../components/Pickers'
-import { Combo, Select, useDialog } from '../components/ui'
+import { Combo, pressable, Select, useDialog } from '../components/ui'
 import { ArchiveRestore, ArrowDownWideNarrow, ArrowUpNarrowWide, Ban, Files, Download, FileText, Folder as FolderIcon, LayoutGrid, LifeBuoy, List, Pause, Play, RefreshCw, SlidersHorizontal, TagIcon, Tags, Trash2, Upload as UploadIcon, X } from 'lucide-react'
 
 const PAGE = 60
@@ -39,7 +39,7 @@ function CardTags({ ids }: { ids: number[] }) {
 const DocCard = memo(function DocCard({ d, selected, view, acts }: { d: DocSummary; selected: boolean; view: string; acts: CardActs }) {
   const { t, lang } = useT()
   return (
-    <div data-doc-id={d.id} className={'doc-card' + (selected ? ' sel' : '')} onClick={() => acts.click(d)} draggable onDragStart={(e) => acts.dragStart(e, d)}>
+    <div data-doc-id={d.id} className={'doc-card' + (selected ? ' sel' : '')} onClick={() => acts.click(d)} {...pressable(() => acts.click(d))} draggable onDragStart={(e) => acts.dragStart(e, d)}>
       <input type="checkbox" className="chk" checked={selected} onClick={(e) => e.stopPropagation()} onChange={() => acts.toggle(d.id)} />
       <span className="tierdot"><TierBadge tier={d.needs_review ? 'low' : d.tier} status={d.status} /></span>
       <div className="thumb"><PageThumb pageId={d.first_page_id} v={d.thumb_v} status={d.status} original={d.status === 'rejected'} /></div>

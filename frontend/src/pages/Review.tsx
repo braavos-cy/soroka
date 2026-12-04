@@ -4,6 +4,7 @@ import { api } from '../api'
 import { plural, useT } from '../i18n'
 import { useStore } from '../store'
 import { FileName, fmtDate, TierBadge } from '../components/Pickers'
+import { pressable } from '../components/ui'
 import { Check, FileX, PenSquare } from 'lucide-react'
 import { cropLabel, cropOptions } from '../components/cropOptions'
 
@@ -50,7 +51,7 @@ export default function ReviewPage() {
       {items.length > 0 && <div className="review-grid">
         <div className="review-list">
           {items.map((it, i) => (
-            <div key={it.page_id} className={'item' + (i === idx ? ' sel' : '')} onClick={() => setIdx(i)}>
+            <div key={it.page_id} className={'item' + (i === idx ? ' sel' : '')} onClick={() => setIdx(i)} {...pressable(() => setIdx(i))}>
               <img src={`/api/pages/${it.page_id}/image?variant=thumb`} alt="" />
               <div className="col" style={{ gap: 4, minWidth: 0 }}>
                 <FileName name={it.title} className="strong" />
@@ -75,7 +76,7 @@ export default function ReviewPage() {
                 <div className="small muted">{t('candidates')} — {t('stage_crop')}</div>
                 <div style={{ display: 'grid', gridTemplateColumns: `repeat(${Math.min(3, opts.length)}, 1fr)`, gap: 8 }}>
                   {opts.slice(0, 3).map((c) => (
-                    <div key={c.key} className={'col crop-pick' + (picked === c.key ? ' sel' : '')} onClick={() => setPicked(picked === c.key ? null : c.key)}>
+                    <div key={c.key} className={'col crop-pick' + (picked === c.key ? ' sel' : '')} onClick={() => setPicked(picked === c.key ? null : c.key)} {...pressable(() => setPicked(picked === c.key ? null : c.key))}>
                       <div className="imgwrap"><img src={detail.original_url} alt="" style={{ maxHeight: 360 }} />
                         <svg viewBox={`0 0 ${detail.width} ${detail.height}`} preserveAspectRatio="none">
                           <polygon points={c.quad.map((p: number[]) => p.join(',')).join(' ')} fill="rgba(47,111,237,.15)" stroke="#2f6fed" strokeWidth={detail.width / 150} />

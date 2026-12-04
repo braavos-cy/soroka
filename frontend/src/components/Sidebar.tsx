@@ -5,7 +5,7 @@ import { api, Folder, Tag } from '../api'
 import { useT } from '../i18n'
 import { useStore } from '../store'
 import { Modal } from './Reauth'
-import { Menu, TextInput, useDialog } from './ui'
+import { Menu, pressable, TextInput, useDialog } from './ui'
 import { randomTagColor } from './Pickers'
 
 export const DND = 'application/x-soroka'
@@ -157,9 +157,10 @@ export default function Sidebar() {
       return (
         <div key={f.id}>
           <div className={'tree-item' + (onDocs && sel === f.id ? ' sel' : '') + (isEditing ? ' editing' : '')} style={{ paddingLeft: 4 + depth * 16 }}
-            onClick={() => !isEditing && selectFolder(f.id)} onDoubleClick={() => !isEditing && kids.length > 0 && setOpen({ ...open, [f.id]: !isOpen })} draggable={!isEditing}
+            onClick={() => !isEditing && selectFolder(f.id)} {...pressable(() => { if (!isEditing) selectFolder(f.id) })} onDoubleClick={() => !isEditing && kids.length > 0 && setOpen({ ...open, [f.id]: !isOpen })} draggable={!isEditing}
             onDragStart={(e) => { e.dataTransfer.setData(DND, JSON.stringify({ type: 'folder', id: f.id })); e.dataTransfer.effectAllowed = 'move' }} {...dropProps(f.id)}>
-            <span className="caret" onClick={(e) => { e.stopPropagation(); setOpen({ ...open, [f.id]: !isOpen }) }}>
+            <span className="caret" onClick={(e) => { e.stopPropagation(); setOpen({ ...open, [f.id]: !isOpen }) }}
+              {...(kids.length > 0 ? { ...pressable(() => setOpen({ ...open, [f.id]: !isOpen })), 'aria-expanded': isOpen, 'aria-label': f.name } : {})}>
               {kids.length > 0 && (isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}
             </span>
             <span className="ti-icon">{isOpen && kids.length ? <FolderOpen size={16} /> : <FolderIcon size={16} />}</span>
@@ -199,16 +200,16 @@ export default function Sidebar() {
   return (
     <aside className="sidebar">
       <div className="side-h"><span>{t('folders')}</span></div>
-      <div className={'tree-item' + (onDocs && sel == null && !unfiled && !home ? ' sel' : '')} style={{ paddingLeft: 4 }} onClick={() => selectFolder(null)} {...dropProps(null)}>
+      <div className={'tree-item' + (onDocs && sel == null && !unfiled && !home ? ' sel' : '')} style={{ paddingLeft: 4 }} onClick={() => selectFolder(null)} {...pressable(() => selectFolder(null))} {...dropProps(null)}>
         <span className="caret" /><span className="ti-icon"><Library size={16} /></span><span className="name">{t('all_documents')}</span><span className="cnt">{docTotal || ''}</span>
       </div>
-      <div className={'tree-item' + (onDocs && unfiled ? ' sel' : '')} style={{ paddingLeft: 4 }} onClick={() => selectFolder('none')} {...dropProps('none')}>
+      <div className={'tree-item' + (onDocs && unfiled ? ' sel' : '')} style={{ paddingLeft: 4 }} onClick={() => selectFolder('none')} {...pressable(() => selectFolder('none'))} {...dropProps('none')}>
         <span className="caret" /><span className="ti-icon"><Inbox size={16} /></span><span className="name">{t('not_in_folders')}</span><span className="cnt">{unfiledTotal || ''}</span>
       </div>
       <div className="side-sep" />
       {/* Home: the root of the folder tree. A click shows the top-level folders (no documents), the caret folds /
           unfolds it; hover shows "+" for a new top-level folder; a folder dropped here moves to the top level */}
-      <div className={'tree-item' + (onDocs && home ? ' sel' : '')} style={{ paddingLeft: 4 }} onClick={() => selectFolder('root')} {...dropProps(null)}>
+      <div className={'tree-item' + (onDocs && home ? ' sel' : '')} style={{ paddingLeft: 4 }} onClick={() => selectFolder('root')} {...pressable(() => selectFolder('root'))} {...dropProps(null)}>
         <span className="caret" onClick={(e) => { e.stopPropagation(); setHomeOpen(!homeOpen) }}>{(children.get(null) || []).length > 0 && (homeOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}</span>
         <span className="ti-icon"><HomeIcon size={16} /></span><span className="name">{t('home')}</span>
         <span className="acts" onClick={(e) => e.stopPropagation()}>

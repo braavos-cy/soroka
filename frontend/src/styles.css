@@ -25,6 +25,8 @@ button.icon.danger:hover { color: var(--bad); }
 button.active, .seg button.active { background: var(--accent-weak); border-color: var(--accent); }
 input, select, textarea { border: 1px solid var(--border); background: var(--panel); border-radius: 4px; padding: 5px 8px; }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-weak); border-color: var(--accent); }
+/* keyboard focus on buttons and on clickable rows, cards and folders (pressable): visible only when using the keyboard */
+button:focus-visible, [role="button"]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* text fields with the app's clear button (TextInput): the same × as the main search box, smaller in compact
    fields; the browser's own × (only on hover / focus, looks different per browser) is never shown */
 input[type=search]::-webkit-search-cancel-button { display: none; }

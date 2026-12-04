@@ -4,7 +4,7 @@ import { api } from '../api'
 import { useT } from '../i18n'
 import { folderPath, useStore } from '../store'
 import { FileName, fmtBytes, fmtDate, PageThumb, TagAdder, TagChips, TierBadge } from '../components/Pickers'
-import { Menu, Select, useDialog } from '../components/ui'
+import { Menu, pressable, Select, useDialog } from '../components/ui'
 import { AlertTriangle, ArchiveRestore, ArrowDown, Info, ArrowLeft, ArrowUp, Check, CheckCheck, Clock, Crop, Download, FolderSearch, Grid3x3, History, Layers2, Loader2, MoreHorizontal, Redo2, RefreshCw, RotateCcw, RotateCw, Trash2, Undo2 } from 'lucide-react'
 
 // the crop / mesh editors: loaded the first time one is opened
@@ -223,7 +223,7 @@ export default function DocumentView() {
           </div>
           <div className="th-list" ref={thList}>
             {doc.pages.map((p: any, i: number) => (activeCat && pageCat(p) !== activeCat) ? null : (
-              <div key={p.id} className={'th' + (i === pageIdx ? ' sel' : '')} onClick={() => setPageIdx(i)} title={`${t('page')} ${i + 1}`}>
+              <div key={p.id} className={'th' + (i === pageIdx ? ' sel' : '')} onClick={() => setPageIdx(i)} {...pressable(() => setPageIdx(i))} title={`${t('page')} ${i + 1}`}>
                 <div className="th-img"><PageThumb pageId={p.id} v={p.thumb_v} status={p.status} /></div>
                 <div className="th-foot"><span>{i + 1}</span><TierBadge tier={p.reviewed ? 'high' : p.tier} status={p.status} /></div>
               </div>
@@ -522,7 +522,7 @@ function PipelinePanel({ page, edit, post, setMode, mode, setPreview }: any) {
         const cons = s === 'ocr' && st.consistency?.status === 'done' ? st.consistency : null
         return (
           <div className="stage" key={s}>
-            <div className="stage-h" onClick={() => setOpen(open === s ? null : s)}>
+            <div className="stage-h" onClick={() => setOpen(open === s ? null : s)} {...pressable(() => setOpen(open === s ? null : s))} aria-expanded={open === s}>
               <span className="n">{t('stage_' + s)}</span>
               {manual && <span className="chip">{t('manual')}</span>}
               <StageBadge skipped={d.status === 'skipped'} tier={worstTier(d.tier, cons?.tier)} />
@@ -778,7 +778,7 @@ function AutoStages({ page, pageNo }: { page: any; pageNo: number | null }) {
         const d = st[s] || {}
         return (
           <div className="stage" key={s}>
-            <div className="stage-h" onClick={() => setOpen(open === s ? null : s)}>
+            <div className="stage-h" onClick={() => setOpen(open === s ? null : s)} {...pressable(() => setOpen(open === s ? null : s))} aria-expanded={open === s}>
               <span className="n">{t('stage_' + s)}</span>
               <StageBadge skipped={d.status === 'skipped'} tier={d.tier} />
             </div>
