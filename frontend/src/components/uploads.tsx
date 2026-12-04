@@ -194,7 +194,9 @@ export function UploadsProvider({ children }: { children: React.ReactNode }) {
         priority: task.low ? 'low' : 'high' }))
       fd.append('upload_ids', JSON.stringify(task.sessions))
       const r = await api('/api/ingest', { form: fd })
-      if (r.duplicates?.length && !r.document_ids?.length) toast(`${t('duplicates')}: ${task.name}`)
+      // already stored: nothing new is made, the existing document stays in its own folder; say so (it looked lost)
+      if (r.duplicates?.length) toast(t('dup_already_stored').replace('{name}', r.duplicates.length === 1 ? r.duplicates[0].filename : task.name)
+        .replace('{ids}', r.duplicates.map((x: any) => x.document_id ? `#${x.document_id}` : '').filter(Boolean).join(', ') || '—'))
       if (r.document_ids?.length) {
         // hand over to the document card: the list hides this card once it shows the documents (see Documents);
         // removed here a little later in any case (a list that does not show them: other folder, filters)

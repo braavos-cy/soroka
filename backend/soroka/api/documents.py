@@ -522,11 +522,11 @@ def _rescue(db: DB, d: m.Document, p: Principal) -> list[int]:
     redo = []
     for pid in current_page_ids(db, d):
         pg = db.get(m.Page, pid)
-        rec = db.get(m.Recipe, pg.current_recipe_id)
+        rec = db.get(m.Recipe, pg.current_recipe_id) if pg.current_recipe_id else None
         acc = (pg.stages or {}).get("acceptance", {})
         db.add(m.CorrectionLog(page_id=pid, document_id=d.id, stage="acceptance", auto_choice=acc.get("auto"),
                                user_choice="document", scores=acc.get("info", {}), user_id=p.user_id))
-        add_version(db, pg, apply_edit(rec.data, "acceptance", {"value": "document"}), p.user_id, "rescue")
+        add_version(db, pg, apply_edit(rec.data if rec else default_recipe(), "acceptance", {"value": "document"}), p.user_id, "rescue")
         if pg.status == "ready" and pg.render_key:  # processed to the end (one stopped at the gate has no render)
             pg.rendered_recipe_id = pg.current_recipe_id  # the outputs are those of this recipe
             pg.stages = {**(pg.stages or {}), "acceptance": {
@@ -911,9 +911,9 @@ def edit_page(page_id: int, body: EditIn, request: Request, p: Principal = Depen
     pg = _get_page(db, page_id)
     if pg.kind != "image" and body.stage not in ("ocr",):
         raise HTTPException(400, "not_editable_for_text_page")
-    rec = db.get(m.Recipe, pg.current_recipe_id)
+    rec = db.get(m.Recipe, pg.current_recipe_id) if pg.current_recipe_id else None
     try:
-        new = apply_edit(rec.data, body.stage, body.value, body.reset)
+        new = apply_edit(rec.data if rec else default_recipe(), body.stage, body.value, body.reset)
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     st = (pg.stages or {}).get(body.stage, {})

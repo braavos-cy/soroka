@@ -49,27 +49,41 @@ def worst(tiers) -> str:
 
 
 # ---------------------------------------------------------------- malware scan (clamd INSTREAM)
+class ScanTooLarge(Exception):
+    """clamd refused the file as larger than its StreamMaxLength (25 MB by default; uploads go up to 100 MB)."""
+
+
 def clamav_scan(data: bytes) -> str | None:
+    """The scanner's finding ("... FOUND"), or None when clean or no scanner is set up. ScanTooLarge when clamd will
+    not take a file this big (it answers and closes the connection while the file is still being sent)."""
     host = settings().clamav_host
     if not host:
         return None
     with socket.create_connection((host, settings().clamav_port), timeout=120) as s:
-        s.sendall(b"zINSTREAM\0")
-        for i in range(0, len(data), 1 << 16):
-            chunk = data[i:i + (1 << 16)]
-            s.sendall(struct.pack("!L", len(chunk)) + chunk)
-        s.sendall(struct.pack("!L", 0))
+        try:
+            s.sendall(b"zINSTREAM\0")
+            for i in range(0, len(data), 1 << 16):
+                chunk = data[i:i + (1 << 16)]
+                s.sendall(struct.pack("!L", len(chunk)) + chunk)
+            s.sendall(struct.pack("!L", 0))
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # clamd stopped reading (size limit): its answer says why
         resp = b""
-        while not resp.endswith(b"\0"):
-            part = s.recv(4096)
-            if not part:
-                break
-            resp += part
+        try:
+            while not resp.endswith(b"\0"):
+                part = s.recv(4096)
+                if not part:
+                    break
+                resp += part
+        except ConnectionResetError:
+            pass
     r = resp.decode(errors="replace").strip("\0").strip()
     if r.endswith("FOUND"):
         return r
+    if "size limit exceeded" in r.lower():
+        raise ScanTooLarge(r)
     if not r.endswith("OK"):
-        raise RuntimeError("clamav: " + r)
+        raise RuntimeError("clamav: " + (r or "no answer"))
     return None
 
 
@@ -980,9 +994,10 @@ ORPHAN_AFTER = timedelta(minutes=5)
 
 
 def fail_orphaned_pages(db) -> int:
-    """Pages left 'processing' with no job running them become 'error', and their documents are finalized. A job
-    whose process dies instead of raising (pdfium aborting on a broken image, the job timeout, a worker restarted
-    mid-job) never reaches the page's error handling: the page showed as processing forever. Returns how many."""
+    """Pages left 'processing' with no job running them are queued again once, then become 'error' (and their
+    documents are finalized). A job whose process dies instead of raising (pdfium aborting on a broken image, the job
+    timeout, a worker restarted mid-job) never reaches the page's error handling: the page showed as processing
+    forever. Returns how many were marked failed."""
     from rq.job import Job
     from rq.registry import StartedJobRegistry
 
@@ -997,7 +1012,17 @@ def fail_orphaned_pages(db) -> int:
         for job in Job.fetch_many(ids, connection=redis()):
             if job is not None and (job.func_name or "").endswith("process_page_job") and job.args:
                 running.add(job.args[0])
-    failed = [p for p in pages if p.id not in running]
+    orphans = [p for p in pages if p.id not in running]
+    # the first time a page's job dies it is queued again: that is mostly a worker restarted by a deploy, not the
+    # page's fault. Twice within a day (a page that crashes its worker every time) it is marked failed.
+    retry = [p for p in orphans if redis().set(f"orphan-retry:{p.id}", 1, nx=True, ex=24 * 3600)]
+    for p in retry:
+        log.warning("page %s: processing stopped without a result (the job's process died), queued again", p.id)
+        p.status = "queued"
+    db.commit()
+    for p in retry:
+        enqueue_page(p.id, "quality", "default")
+    failed = [p for p in orphans if p not in retry]
     doc_ids = set()
     for p in failed:
         log.error("page %s: processing stopped without a result (the job's process died)", p.id)
@@ -1103,7 +1128,16 @@ def process_document(document_id: int) -> None:
         try:
             for fid in doc.source_file_ids:
                 fo = db.get(m.FileOriginal, fid)
-                hit = clamav_scan(storage().get(fo.blob_key))
+                try:
+                    hit = clamav_scan(storage().get(fo.blob_key))
+                except ScanTooLarge as e:
+                    # processed unscanned rather than failed: the file is no riskier than before scanning was set
+                    # up. Raise StreamMaxLength in clamd.conf to scan files this big.
+                    log.warning("document %s: %s not scanned, larger than the scanner accepts", doc.id, fo.filename)
+                    db.add(m.AuditLog(action="malware_scan_skipped", target=str(doc.id),
+                                      details={"file": fo.filename, "size": fo.size, "result": str(e)[:200]}))
+                    db.commit()
+                    hit = None
                 if hit:
                     doc.status, doc.status_detail = "infected", hit
                     db.add(m.AuditLog(action="malware_detected", target=str(doc.id), details={"result": hit}))

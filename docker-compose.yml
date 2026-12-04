@@ -51,6 +51,9 @@ services:
       MKL_NUM_THREADS: "1"
     deploy:
       replicas: 4
+    # a deploy or restart lets the page being processed finish (rq stops after the current job) instead of killing
+    # it after Docker's default 10 s; a page killed anyway is queued again by the scheduler
+    stop_grace_period: 3m
 
   scheduler:
     <<: *backend
