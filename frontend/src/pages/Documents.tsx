@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { api, DocSummary, downloadFile, Folder } from '../api'
+import { api, DocSummary, downloadUrl, Folder } from '../api'
 import { errText, plural, useT } from '../i18n'
 import { folderPath, folderPaths, useStore } from '../store'
 import { DND, DND_DOCS } from '../components/Sidebar'
@@ -550,7 +550,8 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
             <FolderMenu label={t('sel_move')} onPick={(f) => bulk('move', { folder_id: f })} />
             <TagAdder exclude={[]} icon={<TagIcon size={16} />} label={t('sel_tag_add')} onAdd={(id) => bulk('tag_add', { tag_ids: [id] })} />
             <TagAdder exclude={[]} icon={<Tags size={16} />} label={t('sel_tag_remove')} noCreate onAdd={(id) => bulk('tag_remove', { tag_ids: [id] })} />
-            <button onClick={() => downloadFile('/api/documents/download-zip', 'documents.zip', { ids: [...sel], folder_ids: [...fSel], kind: 'pdf' })}><Download size={16} /> <span>{t('sel_zip')}</span></button>
+            <button onClick={() => api('/api/documents/download-zip/ticket', { body: { ids: [...sel], folder_ids: [...fSel], kind: 'pdf' } })
+              .then((r) => downloadUrl(r.url)).catch((e) => toast(errText(t, e.detail)))}><Download size={16} /> <span>{t('sel_zip')}</span></button>
             <button onClick={() => bulk('reprocess')} title={t('reprocess')}><RefreshCw size={16} /> <span>{t('sel_reprocess')}</span></button>
             <button className="danger" onClick={() => bulk('trash')}><Trash2 size={16} /> <span>{t('to_trash')}</span></button>
           </>}

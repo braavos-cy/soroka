@@ -40,7 +40,18 @@ export async function apiIfChanged<T = any>(path: string, last: { current: strin
   return JSON.parse(text) as T
 }
 
-/** Fetch a file (POST when there is a body, else GET) and hand it to the browser as a download named `filename`. */
+/** Let the browser download from this URL itself (saved to disk as it arrives, not held in the page's memory).
+ *  The answer is an attachment, so the page stays where it is. */
+export function downloadUrl(url: string) {
+  const a = document.createElement('a')
+  a.href = url
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
+/** Fetch a file (POST when there is a body, else GET) and hand it to the browser as a download named `filename`.
+ *  The whole file is held in memory first: for small files only (large ones: a link and downloadUrl). */
 export async function downloadFile(path: string, filename: string, body?: any) {
   const r: Response = await api(path, { body, raw: true })
   const blob = await r.blob()

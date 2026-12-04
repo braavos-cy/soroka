@@ -1,15 +1,17 @@
 """Documents, pages, recipes/editor, review queue, trash, rejected, downloads."""
+import io
+import json
 import os
-import tempfile
+import time
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from sqlalchemy import Boolean, Integer, and_, case, cast, exists, func, literal_column, not_, or_, select, text, true
@@ -17,7 +19,7 @@ from sqlalchemy.orm import Session as DB
 
 from .. import appsettings
 from .. import models as m
-from ..db import contains_pattern, get_db, now
+from ..db import SessionLocal, contains_pattern, get_db, now
 from ..deps import Principal, admin_reauth, audit, client_ip, ui_user
 from ..jobs import enqueue_document, enqueue_finalize, enqueue_page
 from ..pdfout import has_pdf, write_pdf
@@ -25,6 +27,7 @@ from ..pipeline.recipe import add_version, apply_edit, default_recipe, normalize
 from ..search import (HIT_PARTS, build_tsquery, current_page_ids, exact_filters, exact_hit_filter, headlines_by_part,
                       index_document, locate_hits, merge_hits, phrase_match, rank, split_hits)
 from ..purge import purge
+from ..security import new_token
 from ..storage import storage
 from .organize import delete_folders, folder_doc_ids, move_folders, subtree_ids, tag_folders
 
@@ -687,14 +690,13 @@ class ZipIn(BaseModel):
     folder_ids: list[int] = []  # whole folders: their documents, in the zip under the folder's name and subfolders
 
 
-@router.post("/documents/download-zip")
-def download_zip(body: ZipIn, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
+def _zip_download_entries(db: DB, body: ZipIn) -> list[tuple[str, "ZipSource"]]:
     entries: list[tuple[str, ZipSource]] = []
 
     def add(d: m.Document, prefix: str = "") -> None:
         name = f"{prefix}{d.id}_{_safe_name(d.title)}"
-        if body.kind == "pdf":  # put together while the zip is written, one at a time
-            entries.append((name + ".pdf", lambda d=d: write_pdf(_current_pages(db, d))))
+        if body.kind == "pdf":  # put together while the zip is sent, one at a time
+            entries.append((name + ".pdf", lambda sdb, i=d.id: write_pdf(_current_pages(sdb, sdb.get(m.Document, i)))))
         elif body.kind == "text":
             entries.append((name + ".txt", (d.content or "").encode()))
         elif body.kind == "original":
@@ -704,7 +706,35 @@ def download_zip(body: ZipIn, p: Principal = Depends(ui_user), db: DB = Depends(
             entries.extend((f"{name}/{f.filename}", f.blob_key) for f in files)
 
     _zip_entries(db, body, add)
-    return zip_response(entries, "documents.zip")
+    return entries
+
+
+@router.post("/documents/download-zip")
+def download_zip(body: ZipIn, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
+    return zip_response(_zip_download_entries(db, body), "documents.zip")
+
+
+ZIP_TICKET_SECONDS = 600
+
+
+@router.post("/documents/download-zip/ticket")
+def download_zip_ticket(body: ZipIn, p: Principal = Depends(ui_user)):
+    """A one-time link for a zip of these documents: the browser opens it and saves the zip as it arrives (a zip
+    fetched by the page was held whole in the tab's memory first, which a large folder did not survive)."""
+    from ..jobs import redis
+    tok = new_token(24)
+    redis().set(f"zipdl:{tok}", json.dumps({"user": p.user_id, "body": body.model_dump()}), ex=ZIP_TICKET_SECONDS)
+    return {"url": f"/api/documents/download-zip/{tok}"}
+
+
+@router.get("/documents/download-zip/{ticket}")
+def download_zip_by_ticket(ticket: str, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
+    from ..jobs import redis
+    raw = redis().getdel(f"zipdl:{ticket}")
+    req = json.loads(raw) if raw else None
+    if req is None or req.get("user") != p.user_id:
+        raise HTTPException(404, "download_expired")
+    return zip_response(_zip_download_entries(db, ZipIn(**req["body"])), "documents.zip")
 
 
 def _zip_entries(db: DB, body: ZipIn, add) -> None:
@@ -731,40 +761,85 @@ _PACKED = {".pdf", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", "
            ".xlsx", ".pptx", ".odt", ".ods", ".odp"}
 
 
-# what goes into a zip: a storage key, the bytes themselves, or a function that makes a temporary file (a document's
-# PDF; None: nothing to add), deleted once added
-ZipSource = str | bytes | Callable[[], Path | None]
+# what goes into a zip: a storage key, the bytes themselves, or a function that makes a temporary file from a
+# database session of its own (a document's PDF; None: nothing to add), deleted once added
+ZipSource = str | bytes | Callable[[DB], Path | None]
+_ZIP_FLUSH = 1 << 20
 
 
-def zip_response(entries: list[tuple[str, ZipSource]], filename: str) -> FileResponse:
-    """A zip download of (name in the zip, ZipSource). Written to a temporary file in the
-    data volume, file by file (the whole zip used to be built in memory, every file read in whole); deleted once
-    sent. Names that repeat get " (2)", " (3)" ..."""
-    tmp_dir = storage().root / "tmp"
-    tmp_dir.mkdir(exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=tmp_dir, suffix=".zip")
+class _ZipSink(io.RawIOBase):
+    """Where the zip is written while it is sent: bytes are taken out as they come. Not seekable, so zipfile writes
+    each entry's sizes after its data and never goes back."""
+
+    def __init__(self):
+        super().__init__()
+        self.buf, self.pos = bytearray(), 0
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, b) -> int:
+        self.buf += b
+        self.pos += len(b)
+        return len(b)
+
+    def tell(self) -> int:
+        return self.pos
+
+    def take(self) -> bytes:
+        out = bytes(self.buf)
+        self.buf.clear()
+        return out
+
+
+def _zip_stream(entries: list[tuple[str, ZipSource]]) -> Iterator[bytes]:
+    sink, used = _ZipSink(), set()
+    db = SessionLocal()  # the request's own session is closed before the response is sent
     try:
-        with os.fdopen(fd, "wb") as out, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-            used: set[str] = set()
+        with zipfile.ZipFile(sink, "w", zipfile.ZIP_DEFLATED) as z:
             for arcname, src in entries:
+                data, path, made = None, None, False
                 if callable(src):
-                    made = src()
-                    if made is not None:
-                        try:
-                            z.write(made, _unique_name(arcname, used), compress_type=zipfile.ZIP_STORED)
-                        finally:
-                            made.unlink(missing_ok=True)
-                    continue
-                arcname = _unique_name(arcname, used)
-                kind = zipfile.ZIP_STORED if os.path.splitext(arcname)[1].lower() in _PACKED else zipfile.ZIP_DEFLATED
-                if isinstance(src, bytes):
-                    z.writestr(arcname, src, compress_type=kind)
+                    path, made = src(db), True
+                    db.rollback()  # end the read transaction: a long download holds none open
+                    if path is None:
+                        continue
+                elif isinstance(src, bytes):
+                    data = src
                 elif storage().exists(src):
-                    z.write(storage().path(src), arcname, compress_type=kind)
-    except BaseException:
-        os.unlink(tmp)
-        raise
-    return FileResponse(tmp, media_type="application/zip", filename=filename, background=BackgroundTask(os.unlink, tmp))
+                    path = storage().path(src)
+                else:
+                    continue
+                try:
+                    name = _unique_name(arcname, used)
+                    zi = zipfile.ZipInfo(name, date_time=time.localtime()[:6])
+                    zi.compress_type = (zipfile.ZIP_STORED if made or os.path.splitext(name)[1].lower() in _PACKED
+                                        else zipfile.ZIP_DEFLATED)
+                    zi.file_size = len(data) if data is not None else path.stat().st_size
+                    with z.open(zi, "w") as w:
+                        if data is not None:
+                            w.write(data)
+                        else:
+                            with open(path, "rb") as f:
+                                while chunk := f.read(_ZIP_FLUSH):
+                                    w.write(chunk)
+                                    if len(sink.buf) >= _ZIP_FLUSH:
+                                        yield sink.take()
+                finally:
+                    if made:
+                        path.unlink(missing_ok=True)
+                yield sink.take()
+        yield sink.take()  # the zip's directory
+    finally:
+        db.close()
+
+
+def zip_response(entries: list[tuple[str, ZipSource]], filename: str) -> StreamingResponse:
+    """A zip download of (name in the zip, ZipSource), sent while it is being made: nothing is written to disk
+    first (the whole zip used to be built in a temporary file: a large folder took its size again on disk before
+    a byte was sent). Names that repeat get " (2)", " (3)" ..."""
+    return StreamingResponse(_zip_stream(entries), media_type="application/zip",
+                             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"})
 
 
 def _unique_name(name: str, used: set[str]) -> str:
