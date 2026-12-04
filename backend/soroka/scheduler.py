@@ -1,6 +1,7 @@
 """Periodic housekeeping: trash/rejected retention, storage-pressure rule, watched import dir,
 connector health alerts, expired sessions, pages left processing by a job that died. Runs as its own small container."""
 import logging
+import os
 import shutil
 import smtplib
 import time
@@ -12,6 +13,7 @@ from . import appsettings
 from . import models as m
 from .api.uploads import cleanup_stale as cleanup_stale_uploads
 from .config import settings
+from .formats import MAX_FILE_SIZE
 from .db import SessionLocal, now
 from .ingest import InFile, IngestMeta, IngestRejected, ensure_folder_path, ingest
 from .pipeline.runner import fail_orphaned_pages
@@ -21,6 +23,7 @@ from .storage import storage
 
 log = logging.getLogger("soroka.scheduler")
 IMPORT_DIR = Path(settings().data_dir) / "import"
+IMPORT_DONE_DAYS = 14  # imported files stay in import/_done this long, then they are deleted (the archive has them)
 IMPORT_MAX_FAILURES = 3  # a file whose import fails this often (not refused: an error) goes to _failed
 _import_failures: dict[str, int] = {}  # relative path -> failed attempts (this scheduler run)
 
@@ -94,15 +97,15 @@ def watch_import_dir(db) -> None:
     skipped = IMPORT_DIR / "_skipped"  # refused files (type not supported, over the size limit): not retried
     failed = IMPORT_DIR / "_failed"  # files whose import kept failing: retried every 30 s forever before
     cutoff = time.time() - 60  # file must be unchanged for a minute (still copying otherwise)
-    for path in sorted(IMPORT_DIR.rglob("*")):
-        if (not path.is_file() or done in path.parents or skipped in path.parents or failed in path.parents
-                or path.name.startswith(".")
-                or path.stat().st_mtime > cutoff):
+    for path in _import_candidates({done, skipped, failed}):
+        if path.stat().st_mtime > cutoff:
             continue
         rel = path.relative_to(IMPORT_DIR)
-        fid = ensure_folder_path(db, None, ["Import", *rel.parts[:-1]])
-        db.commit()
         try:
+            if path.stat().st_size > MAX_FILE_SIZE:  # refused without reading it into memory first
+                raise IngestRejected("file_too_large")
+            fid = ensure_folder_path(db, None, ["Import", *rel.parts[:-1]])
+            db.commit()
             ingest(db, IngestMeta(platform="import", folder_id=fid, priority="low", forced=True,
                                   extra={"import_path": str(rel)}), [InFile(path.name, path.read_bytes())])
         except IngestRejected as e:
@@ -127,6 +130,39 @@ def watch_import_dir(db) -> None:
         target = done / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(path), str(target))
+
+
+def _import_candidates(skip: set[Path]) -> list[Path]:
+    """Files waiting in the import directory. _done, _skipped and _failed are not walked into (_done holds every
+    file ever imported: it was listed in full every 30 s)."""
+    out = []
+    for root, dirs, files in os.walk(IMPORT_DIR):
+        dirs[:] = sorted(d for d in dirs if Path(root, d) not in skip and not d.startswith("."))
+        out += [Path(root, f) for f in files if not f.startswith(".")]
+    return sorted(out)
+
+
+def prune_import_done(days: int = IMPORT_DONE_DAYS) -> int:
+    """Imported files are kept in import/_done for a while (to check what came in), then deleted: they are stored
+    in the archive, and a second copy of every import filled the disk."""
+    n, cutoff = 0, time.time() - days * 86400
+    done = IMPORT_DIR / "_done"
+    for root, dirs, files in os.walk(done, topdown=False):
+        for f in files:
+            p = Path(root, f)
+            try:
+                # ctime: when it was moved here (the move is a rename); the file's own time may be years old
+                if p.stat().st_ctime < cutoff:
+                    p.unlink()
+                    n += 1
+            except FileNotFoundError:
+                pass
+        if Path(root) != done:
+            try:
+                os.rmdir(root)  # only when empty
+            except OSError:
+                pass
+    return n
 
 
 def connector_health(db) -> None:
@@ -164,6 +200,8 @@ def main() -> None:
                     log.info("removed %d abandoned upload sessions", n)
                 if n := cleanup_tmp():
                     log.info("removed %d leftover temporary files", n)
+                if n := prune_import_done():
+                    log.info("removed %d imported files older than %d days from import/_done", n, IMPORT_DONE_DAYS)
                 last_retention = time.time()
             if time.time() - last_vocabulary > 24 * 3600:
                 last_vocabulary = time.time()

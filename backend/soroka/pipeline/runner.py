@@ -89,14 +89,15 @@ def clamav_scan(data: bytes) -> str | None:
 
 # ---------------------------------------------------------------- stage 0: split into pages
 def _new_page(db, fo: m.FileOriginal, index: int, kind: str, img: np.ndarray | None, photo: bool,
-              written: list[str]) -> m.Page:
+              written: list[str], store_original: bool = True) -> m.Page:
     p = m.Page(file_original_id=fo.id, source_index=index, kind=kind, pipeline_version=settings().pipeline_version)
     db.add(p)
     db.flush()
     if img is not None:
-        data, ext = encode_image(img, photo)
-        p.original_key = storage().put(f"pages/{p.id}/original.{ext}", data)
-        written.append(p.original_key)
+        if store_original:
+            data, ext = encode_image(img, photo)
+            p.original_key = storage().put(f"pages/{p.id}/original.{ext}", data)
+            written.append(p.original_key)
         p.height, p.width = img.shape[:2]
     r = m.Recipe(page_id=p.id, version=1, data=normalize({}), note="initial")
     db.add(r)
@@ -126,8 +127,13 @@ def _split(db, doc: m.Document, written: list[str]) -> list[int]:
         kind, _ = sniff(fo.filename, data)
         kinds.add(kind)
         if kind == "image":
-            for i, img in enumerate(decode_images(data)):
-                page_ids.append(_new_page(db, fo, i, "image", img, fo.mime in PHOTO_MIMES, written).id)
+            imgs = decode_images(data)
+            # a single picture is decoded from the received file when needed (load_original): a stored copy was
+            # the whole photo a second time. Frames of a multi-page TIFF are stored (decoding every frame for each
+            # page would be slow).
+            for i, img in enumerate(imgs):
+                page_ids.append(_new_page(db, fo, i, "image", img, fo.mime in PHOTO_MIMES, written,
+                                          store_original=len(imgs) > 1).id)
         elif kind == "text":  # plain text: one page holding the whole text, nothing rendered
             page_ids.append(_new_page(db, fo, 0, "text", None, False, written).id)
         elif kind in ("pdf", "office"):
@@ -210,7 +216,13 @@ class PageRun:
 def load_original(page: m.Page) -> np.ndarray:
     """The page as it came in. Scanned PDF pages have no stored original: they are drawn from the PDF each time
     (the same pixels every time, in about half a second). Stored as a lossless PNG, one was ~4 MB, ten times the
-    PDF page it came from. Photos and other images keep theirs: there is nothing to draw them from."""
+    PDF page it came from. A single picture (a photo, a PNG) is decoded from the file as received, likewise. Only
+    frames of multi-page TIFFs and pages from older versions have a stored copy (original_key)."""
+    if page.original_key is None and (page.file.mime or "").startswith("image/"):
+        # a single picture: decoded from the file as received, the same way it was split (EXIF turn, size limit)
+        img = decode_images(storage().get(page.file.blob_key))[page.source_index]
+        page.height, page.width = img.shape[:2]
+        return img
     if page.original_key is None:
         img = render_pdf_scan(source_pdf_bytes(page.file), page.source_index)
         page.height, page.width = img.shape[:2]

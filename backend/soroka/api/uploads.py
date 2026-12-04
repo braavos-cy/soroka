@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import time
 from pathlib import Path
 
@@ -22,6 +23,8 @@ router = APIRouter(prefix="/api/uploads", tags=["ingest"])
 
 MAX_CHUNK = 16 * 1024 ** 2
 STALE_SECONDS = 48 * 3600
+MAX_PENDING_BYTES = 20 * 1024 ** 3  # not yet received, over all unfinished uploads of one user / token
+MIN_FREE_BYTES = 2 * 1024 ** 3  # an upload is not started when it would leave less free disk than this
 _ID = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -71,10 +74,25 @@ def create(body: CreateIn, p: Principal = Depends(ingest_principal)):
         raise HTTPException(415, "unsupported_type")
     if body.size < 0 or body.size > MAX_FILE_SIZE:
         raise HTTPException(413, "file_too_large")
+    owner = _owner(p)
+    # announced sizes of this owner's unfinished uploads: abandoned ones hold their space for STALE_SECONDS, so
+    # without a cap a loop of create calls could fill the disk
+    pending = 0
+    for meta in _dir().glob("*.json"):
+        try:
+            info = json.loads(meta.read_text())
+        except (OSError, ValueError):
+            continue
+        if info.get("owner") == owner:
+            pending += max(0, int(info.get("size", 0)) - _received(meta.with_suffix(".part")))
+    if pending + body.size > MAX_PENDING_BYTES:
+        raise HTTPException(413, "too_many_uploads")
+    if shutil.disk_usage(_dir()).free - body.size < MIN_FREE_BYTES:
+        raise HTTPException(507, "disk_full")
     upload_id = secrets.token_hex(16)
     (_dir() / f"{upload_id}.part").touch()
     (_dir() / f"{upload_id}.json").write_text(json.dumps(
-        {"owner": _owner(p), "filename": body.filename[:500] or "file", "size": body.size, "created": time.time()}))
+        {"owner": owner, "filename": body.filename[:500] or "file", "size": body.size, "created": time.time()}))
     return {"id": upload_id, "received": 0, "size": body.size}
 
 

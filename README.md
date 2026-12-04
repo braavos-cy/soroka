@@ -85,7 +85,7 @@ protocol automatically and cannot be disabled.
 
 ### Bulk import
 * Upload ZIPs or whole folders in the UI (folder structure is preserved; tick "bulk import" for the low-priority queue), or
-* copy files into the `files` volume under `import/…` — they are imported into the "Import" folder (structure kept) and moved to `import/_done`.
+* copy files into the `files` volume under `import/…` — they are imported into the "Import" folder (structure kept) and moved to `import/_done`, where they are deleted after 14 days (the archive keeps them).
 
 ### Backup & restore
 `deploy/backup.sh` (cron daily) dumps Postgres, snapshots the files volume (`files-<ts>/`: a full copy in which
