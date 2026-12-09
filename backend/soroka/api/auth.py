@@ -11,6 +11,7 @@ from ..db import get_db, now
 from ..deps import (COOKIE, Principal, _check_csrf, audit, client_ip, current, mfa_satisfied, session_partial,
                     ui_user)
 from ..jobs import redis
+from ..throttle import LoginThrottle
 from ..security import (check_password_policy, create_session, hash_password, new_recovery_codes,
                         new_token, new_totp_secret, sha256, totp_uri, use_recovery_code, verify_password,
                         verify_totp)
@@ -41,8 +42,9 @@ def _check_locked(db: DB, u: m.User, ip: str, status: int = 423, detail: str = "
 
 
 def _failed_attempt(db: DB, u: m.User) -> None:
-    """A wrong password or 2FA code counts towards the account lockout (2FA codes were limited only per IP, so
-    with the password known they could be guessed from many addresses). Caller commits."""
+    """A wrong 2FA code (or a wrong password inside a session: re-auth, password change) counts towards the account
+    lockout (2FA codes were limited only per IP, so with the password known they could be guessed from many
+    addresses). Wrong passwords at the login are throttled per e-mail + address instead (_throttle). Caller commits."""
     u.failed_logins += 1
     if u.failed_logins >= appsettings.get(db, "lockout_attempts"):
         u.locked_until = now() + timedelta(minutes=appsettings.get(db, "lockout_minutes"))
@@ -55,6 +57,10 @@ def _totp_ok(u: m.User, code: str) -> bool:
     if not verify_totp(u.totp_secret, code):
         return False
     return bool(redis().set(f"totp:used:{u.id}:{code}", 1, nx=True, ex=120))
+
+
+def _throttle(db: DB) -> LoginThrottle:
+    return LoginThrottle(redis(), appsettings.get(db, "lockout_attempts"), appsettings.get(db, "lockout_minutes"))
 
 
 # verified against when there is no such user, so an unknown e-mail takes as long as a wrong password (without it
@@ -71,18 +77,23 @@ class LoginIn(BaseModel):
 def login(body: LoginIn, request: Request, response: Response, db: DB = Depends(get_db)):
     ip = client_ip(request)
     _ip_rate_limit(ip)
-    u = db.query(m.User).filter(m.User.email == body.email.strip().lower()).one_or_none()
+    email = body.email.strip().lower()
+    throttle = _throttle(db)
+    if throttle.wait(email, ip):
+        # the same for every e-mail, with or without an account: it tells nothing about which ones exist
+        audit(db, None, "login_throttled", body.email[:200], ip)
+        db.commit()
+        raise HTTPException(429, "too_many_attempts")
+    u = db.query(m.User).filter(m.User.email == email).one_or_none()
     pw_ok = verify_password(u.password_hash if u is not None else _DUMMY_HASH, body.password)
-    if u is not None:
-        # answered like a wrong password (same answer, same time): a distinct "locked" told which e-mails have an
-        # account. Not "locked" only when the password is right either: that would let the lockout be bypassed.
-        _check_locked(db, u, ip, 401, "invalid_credentials")
     if u is None or not u.is_active or not pw_ok:
-        if u is not None:
-            _failed_attempt(db, u)
+        throttle.failed(email, ip)
         audit(db, None, "login_failed", body.email[:200], ip)
         db.commit()
         raise HTTPException(401, "invalid_credentials")
+    throttle.succeeded(email, ip)
+    # locked by wrong 2FA codes (or wrong passwords inside a session): said only to someone who knows the password
+    _check_locked(db, u, ip)
     # the failure count is reset only once the whole login (2FA too) succeeds: else logging in again between two
     # wrong 2FA codes would reset it
     token = create_session(db, u, ip, request.headers.get("user-agent", ""), settings().session_hours)
