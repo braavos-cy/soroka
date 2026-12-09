@@ -229,6 +229,25 @@ def _clean_text(s: str) -> str:
     return s.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
 
 
+# LibreOffice opens untrusted files (from chats too), and a document can make it pull other files into the PDF it
+# writes (linked sections, images, OLE links). So it runs as `nobody` with an empty environment: it cannot read the
+# worker's environment, which holds the database password and the other secrets (/proc/<pid>/environ is readable
+# only by the same user), nor the stored documents (the data directory is root-only, see storage.py).
+SANDBOX_UID = SANDBOX_GID = 65534  # nobody / nogroup
+
+
+def _sandboxed(d: str) -> dict:
+    """subprocess.run arguments that run a program as `nobody` in the directory d (made its own), without the
+    worker's environment. Only possible as root (the containers run as root); otherwise only the environment goes."""
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": d, "LANG": "C.UTF-8"}
+    if os.geteuid() != 0:
+        return {"env": env}
+    for root, dirs, files in os.walk(d):
+        for n in [root] + [os.path.join(root, x) for x in dirs + files]:
+            os.chown(n, SANDBOX_UID, SANDBOX_GID)
+    return {"env": env, "user": SANDBOX_UID, "group": SANDBOX_GID, "extra_groups": [], "umask": 0o077}
+
+
 def office_to_pdf(data: bytes, filename: str) -> bytes:
     ext = os.path.splitext(filename)[1].lower() or ".bin"
     with tempfile.TemporaryDirectory() as d:
@@ -237,7 +256,8 @@ def office_to_pdf(data: bytes, filename: str) -> bytes:
             f.write(data)
         prof = f"file://{d}/profile"
         r = subprocess.run(["soffice", f"-env:UserInstallation={prof}", "--headless", "--norestore",
-                            "--convert-to", "pdf", "--outdir", d, src], capture_output=True, timeout=300)
+                            "--convert-to", "pdf", "--outdir", d, src], capture_output=True, timeout=300,
+                           **_sandboxed(d))
         out = os.path.join(d, "input.pdf")
         if r.returncode != 0 or not os.path.exists(out):
             raise RuntimeError("libreoffice conversion failed: " + r.stderr.decode(errors="replace")[-300:])

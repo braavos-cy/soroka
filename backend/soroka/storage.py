@@ -12,6 +12,12 @@ class LocalStorage:
     def __init__(self, root: str):
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
+        # root-only: the sandboxed LibreOffice (pipeline/sources.py) runs as another user and must not reach the
+        # documents (files written before 5.4.19 are readable by every user: this closes the directory above them)
+        try:
+            self.root.chmod(0o700)
+        except PermissionError:
+            pass
 
     def path(self, key: str) -> Path:
         p = (self.root / key).resolve()
