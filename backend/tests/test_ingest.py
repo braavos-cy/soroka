@@ -62,3 +62,15 @@ def test_parse_meta_types():
 
 def test_size_limit_constant_matches_ui():
     assert MAX_FILE_SIZE == 100 * 1024 ** 2  # frontend/src/components/Upload.tsx MAX_FILE_MB
+
+
+def test_csv_separator_detection():
+    from soroka.pipeline.sources import _csv_for_libreoffice, csv_separator
+
+    assert csv_separator("a,b,c\n1,2,3\n") == ","
+    assert csv_separator("Товар;Сумма\nМолоко;89,50\nХлеб;45,00\n") == ";"  # decimal commas are not separators
+    assert csv_separator("x\ty\n1\t2\n") == "\t"
+    assert csv_separator('"ул. Ленина, 5";Москва\n"a, b";c\n') == ";"  # commas inside quotes do not count
+    assert csv_separator("single column\nvalue\n") == ","
+    data, opt = _csv_for_libreoffice("Товар;Сумма\nСыр;350,25\n".encode("cp1251"))
+    assert data.decode("utf-8").startswith("Товар;Сумма") and opt.endswith(":59,34,76,1")

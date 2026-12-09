@@ -248,14 +248,53 @@ def _sandboxed(d: str) -> dict:
     return {"env": env, "user": SANDBOX_UID, "group": SANDBOX_GID, "extra_groups": [], "umask": 0o077}
 
 
+CSV_SEPARATORS = ",;\t|"
+
+
+def csv_separator(text: str) -> str:
+    """The field separator of a CSV file: the candidate found the same number of times (and at least once) on the
+    most of its first lines, outside quotes. Russian Excel writes ";" (the comma is the decimal separator there)."""
+    lines = [ln for ln in text.split("\n")[:50] if ln.strip()]
+    best, best_score = ",", 0
+    for sep in CSV_SEPARATORS:
+        counts = []
+        for ln in lines:
+            n, quoted = 0, False
+            for ch in ln:
+                if ch == '"':
+                    quoted = not quoted
+                elif ch == sep and not quoted:
+                    n += 1
+            counts.append(n)
+        if not counts or max(counts) == 0:
+            continue
+        common = max(set(counts), key=counts.count)
+        score = counts.count(common) * (common > 0)
+        if score > best_score:
+            best, best_score = sep, score
+    return best
+
+
+def _csv_for_libreoffice(data: bytes) -> tuple[bytes, str]:
+    """A CSV file as UTF-8 and LibreOffice's import options for it. Without them LibreOffice read every CSV as a
+    Western single-byte file with comma separators: UTF-8 Russian text came out as "Ð¡ÑƒÐ¼Ð¼Ð°"."""
+    text, _ = decode_text(data)  # BOM, UTF-8, or the legacy Russian / Western code page that reads best
+    # options: separator (ASCII code), text delimiter " (34), character set UTF-8 (76), start at line 1
+    return text.encode("utf-8"), f"--infilter=Text - txt - csv (StarCalc):{ord(csv_separator(text))},34,76,1"
+
+
 def office_to_pdf(data: bytes, filename: str) -> bytes:
     ext = os.path.splitext(filename)[1].lower() or ".bin"
+    opts = []
+    if ext == ".csv":
+        data, infilter = _csv_for_libreoffice(data)
+        opts = [infilter]
     with tempfile.TemporaryDirectory() as d:
         src = os.path.join(d, "input" + ext)
         with open(src, "wb") as f:
             f.write(data)
         prof = f"file://{d}/profile"
-        r = subprocess.run(["soffice", f"-env:UserInstallation={prof}", "--headless", "--norestore",
+        r = subprocess.run(["soffice", f"-env:UserInstallation={prof}", "--headless", "--norestore", *opts,
                             "--convert-to", "pdf", "--outdir", d, src], capture_output=True, timeout=300,
                            **_sandboxed(d))
         out = os.path.join(d, "input.pdf")
