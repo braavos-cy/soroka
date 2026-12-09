@@ -1,7 +1,8 @@
 #!/bin/sh
 # One-time production setup on a fresh Ubuntu server (run as the deploy user, needs sudo):
 #   git clone https://github.com/braavos-cy/soroka.git /opt/soroka && /opt/soroka/deploy/install.sh
-# Installs Docker, auto-deploy timer (polls GitHub every minute), daily backup, Docker log rotation.
+# Installs Docker, auto-deploy timer (polls GitHub every minute), Docker log rotation. No backup job: the server is
+# backed up by the cloud provider; deploy/backup.sh can be scheduled by hand (README "Backup & restore").
 set -eu
 DIR=$(cd "$(dirname "$0")/.." && pwd)
 USER_NAME=$(id -un)
@@ -42,5 +43,4 @@ UNIT
 sudo systemctl daemon-reload
 sudo systemctl enable --now soroka-update.timer
 
-echo "0 3 * * * root $DIR/deploy/backup.sh >> /var/log/soroka-backup.log 2>&1" | sudo tee /etc/cron.d/soroka-backup >/dev/null
 echo "installed; first deploy: sudo systemctl start soroka-update; logs: journalctl -u soroka-update -f"

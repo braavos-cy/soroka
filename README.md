@@ -48,7 +48,7 @@ Containers restart automatically (`restart: unless-stopped`, Docker starts on bo
 ```sh
 git clone https://github.com/braavos-cy/soroka.git /opt/soroka
 cd /opt/soroka && cp .env.example .env    # change every secret; SITE_ADDRESS=<domain>, HTTP_PORT=80, HTTPS_PORT=443
-deploy/install.sh                         # Docker, auto-deploy timer, daily backup (03:00), log rotation
+deploy/install.sh                         # Docker, auto-deploy timer, log rotation
 ```
 
 * Deploy log: `journalctl -u soroka-update -f` · force a redeploy: `/opt/soroka/deploy/update.sh --force`
@@ -106,7 +106,10 @@ protocol automatically and cannot be disabled.
 * copy files into the `files` volume under `import/…` — they are imported into the "Import" folder (structure kept) and moved to `import/_done`, where they are deleted after 14 days (the archive keeps them).
 
 ### Backup & restore
-`deploy/backup.sh` (cron daily) dumps Postgres, snapshots the files volume (`files-<ts>/`: a full copy in which
+Production is backed up by the cloud provider (Oracle Cloud volume backups, weekly), not by a job on the server.
+`deploy/backup.sh` is not scheduled; to run it daily again:
+`echo "0 3 * * * root /opt/soroka/deploy/backup.sh >> /var/log/soroka-backup.log 2>&1" | sudo tee /etc/cron.d/soroka-backup`.
+It dumps Postgres, snapshots the files volume (`files-<ts>/`: a full copy in which
 files unchanged since the previous snapshot are hard links, so each day only costs what changed) and archives the
 WhatsApp session volume. The backups are on the same disk as the data: set `BACKUP_REMOTE` in `.env` (an rsync-over-ssh
 target, e.g. `backup@nas:/srv/soroka`, with key-based login for root) and each run also copies them there, so a lost
