@@ -10,8 +10,11 @@ x-backend: &backend
     db: { condition: service_healthy }
     redis: { condition: service_started }
   restart: unless-stopped
-  # cap each backend container so one runaway job is killed alone instead of taking the whole server down
-  mem_limit: ${BACKEND_MEM_LIMIT:-5g}
+  # cap each backend container so one runaway job is killed alone instead of taking the whole server down.
+  # A page job peaks at ~2.2 GB (a 12 MP phone photo; larger pages are scaled down early, a 60 MP one took 1.7 GB).
+  # 6 containers (api, scheduler, 4 workers) x 3 GB = 18 GB, which leaves the database room on a 23 GB server
+  # (5 GB each added up to 30 GB). Raise it with BACKEND_MEM_LIMIT in .env on a bigger server.
+  mem_limit: ${BACKEND_MEM_LIMIT:-3g}
 
 services:
   db:
@@ -67,6 +70,7 @@ services:
     volumes: [wa_auth:/app/auth]
     depends_on: [api]
     restart: unless-stopped
+    mem_limit: 1g  # uses ~400 MB; files (up to 100 MB) are held in memory while they are sent to the core
 
   web:
     build: ./frontend
