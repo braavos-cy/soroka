@@ -11,6 +11,7 @@ from .. import appsettings, reactions
 from ..db import get_db, now
 from ..deps import Principal, audit, client_ip, connector, ingest_principal
 from ..formats import MAX_FILE_SIZE
+from ..jobs import redis
 from ..ingest import InFile, IngestMeta, IngestRejected, ingest
 from ..search import index_document
 from . import uploads
@@ -167,13 +168,15 @@ def connector_status(body: StatusIn, p: Principal = Depends(connector), db: DB =
     # Unlinked (waiting for a QR scan) or another account linked: the previous account's chats no longer apply,
     # registered ones included (documents stay).
     # An empty self_id alone means nothing: the connector also sends it while it is starting or reconnecting.
-    unlinked = not body.self_id and body.status in ("qr", "logged_out")
+    unlinked = not body.self_id and body.status in ("qr", "unlinked", "logged_out")
     if unlinked or (body.self_id and acc.self_id and body.self_id != acc.self_id):
         forget_chats(db, body.platform, "account unlinked" if unlinked else "another account linked")
     if body.self_id or unlinked:
         acc.self_id, acc.self_name = body.self_id, body.self_name
     acc.last_seen_at = now()
-    if prev != body.status:
+    # waiting for a scan and idle while nobody looks (unlinked) alternate whenever the admin page opens or closes:
+    # not worth an audit entry each time
+    if prev != body.status and {prev, body.status} != {"qr", "unlinked"}:
         db.add(m.AuditLog(action="connector_status", target=body.platform,
                           details={"from": prev, "to": body.status, "detail": body.detail[:500]}))
         if body.status == "connected":
@@ -198,6 +201,8 @@ def connector_config(platform: str, p: Principal = Depends(connector), db: DB = 
             # secret word that activates a person's private chat ("" = private chats cannot be activated)
             "private_code": appsettings.private_code(db, platform),
             "leave_chats": [s.chat_id for s in leave],
+            # not linked: ask WhatsApp for QR codes only while an admin is looking at them (see admin.connectors)
+            "want_qr": bool(redis().exists(m.QR_WANTED_KEY.format(platform))),
             "reactions": reactions.pending(db, platform)}
 
 

@@ -168,7 +168,7 @@ def prune_import_done(days: int = IMPORT_DONE_DAYS) -> int:
 def connector_health(db) -> None:
     for acc in db.query(m.ConnectorAccount).all():
         stale = acc.offline()
-        bad = stale or acc.status in ("logged_out", "disconnected", "qr")
+        bad = stale or acc.status in ("logged_out", "disconnected", "qr", "unlinked")
         if bad and acc.alerted_at is None:
             status = "offline" if stale else acc.status
             send_alert(f"[Soroka] {acc.platform} connector: {status}",

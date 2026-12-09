@@ -44,7 +44,8 @@ function Connectors() {
     api('/api/admin/connectors').then(setConns).catch(() => { /* the next poll tries again */ })
     api('/api/admin/chats').then(setChats).catch(() => { /* the next poll tries again */ })
   }, [])
-  useEffect(() => { load(); const i = setInterval(load, 5000); return () => clearInterval(i) }, [load])
+  // not in a background tab: while this page polls, an unlinked WhatsApp connector keeps asking WhatsApp for QR codes
+  useEffect(() => { load(); const i = setInterval(() => { if (!document.hidden) load() }, 5000); return () => clearInterval(i) }, [load])
   const relink = async (p: string) => { if (await dlg.confirm({ title: t('relink') + '?', message: t('relink_confirm'), ok: t('relink'), danger: true })) { try { await api(`/api/admin/connectors/${p}/logout`, { method: 'POST' }); load() } catch (e: any) { toast(errText(t, e.detail)) } } }
   const unregister = async (c: any) => { if (await dlg.confirm({ title: `${t('unregister')} «${c.chat_name || c.chat_id}»?`, ok: t('unregister'), danger: true })) { try { await api(`/api/admin/chats/${c.id}`, { method: 'DELETE' }); load() } catch (e: any) { toast(errText(t, e.detail)) } } }
   const leave = async (c: any) => {
@@ -55,7 +56,7 @@ function Connectors() {
   const leaveBtn = (c: any) => !String(c.chat_id).endsWith('@g.us') ? null : c.leaving
     ? <span className="small muted icon-text"><Loader2 size={14} className="spin" /> {t('leaving')}</span>
     : <button className="link danger" onClick={() => leave(c)}>{t('leave_chat')}</button>
-  const statusColor: Record<string, string> = { connected: 'high', qr: 'medium', offline: 'low', disconnected: 'low', logged_out: 'low' }
+  const statusColor: Record<string, string> = { connected: 'high', qr: 'medium', unlinked: 'medium', offline: 'low', disconnected: 'low', logged_out: 'low' }
   // expanded state per connector: the admin's choice if they made one, otherwise open unless the connector is offline
   const [open, setOpen] = useState<Record<string, boolean>>(() => { try { return JSON.parse(localStorage.getItem('conn_open') || '{}') } catch { return {} } })
   const isOpen = (c: any) => open[c.platform] ?? c.status !== 'offline'
@@ -90,13 +91,14 @@ function Connectors() {
               <div className="conn-body">
                 <div className="row">
                   <span className="small muted">{t('last_seen')}: {fmtDate(c.last_seen_at, true) || '—'}</span>
-                  {c.detail && <span className="small muted">{c.detail}</span>}
+                  {c.detail && c.status !== 'unlinked' && <span className="small muted">{c.detail}</span>}
                   {c.platform === 'telegram' && c.status === 'offline' && <span className="small muted">Phase 2</span>}
                   <span className="spacer" />
                   {c.unlinking
                     ? <span className="small muted icon-text"><Loader2 size={14} className="spin" /> {t('unlinking')}</span>
                     : c.platform === 'whatsapp' && c.status !== 'offline' && <button onClick={() => relink(c.platform)}>{t('relink')}</button>}
                 </div>
+                {c.status === 'unlinked' && <div className="small muted icon-text"><Loader2 size={14} className="spin" /> {t('qr_requesting')}</div>}
                 {c.qr && <div className="col"><div className="small">{t('scan_qr')}</div><QR value={c.qr} size={280} level="L" /></div>}
 
                 {c.platform === 'whatsapp' && <PrivateCode platform={c.platform} value={c.private_code || ''} onSaved={load} />}

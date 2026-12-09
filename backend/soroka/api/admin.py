@@ -11,7 +11,7 @@ from .. import appsettings
 from .. import models as m
 from ..db import contains_pattern, get_db, now
 from ..deps import Principal, admin, admin_reauth, audit, client_ip, require_reauth
-from ..jobs import queue_lengths
+from ..jobs import queue_lengths, redis
 from ..security import check_password_policy, hash_password
 from ..storage import storage
 from .auth import revoke_tokens, user_out
@@ -159,6 +159,10 @@ def audit_log(offset: int = 0, limit: int = 50, q: str = "", p: Principal = Depe
 # ---------------------------------------------------------------- connectors
 @router.get("/connectors")
 def connectors(p: Principal = Depends(admin), db: DB = Depends(get_db)):
+    """Polled by the admin's Connectors page while it is open: that is also what lets an unlinked connector ask
+    WhatsApp for QR codes (see connector_config's want_qr), so it does not keep asking when nobody can scan them."""
+    for platform in m.BOT_PLATFORMS:
+        redis().set(m.QR_WANTED_KEY.format(platform), 1, ex=m.QR_WANTED_SECONDS)
     out = []
     for platform in m.BOT_PLATFORMS:
         acc = db.query(m.ConnectorAccount).filter_by(platform=platform).one_or_none()

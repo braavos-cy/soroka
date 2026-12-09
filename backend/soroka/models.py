@@ -89,6 +89,10 @@ BOT_PLATFORMS = ("whatsapp", "telegram")
 # a connector that has not reported for this long is offline (admin UI, leave requests, alert e-mail);
 # it reports every 20 s
 CONNECTOR_STALE = timedelta(minutes=2)
+# An unlinked connector asks WhatsApp for QR codes only while an admin has the Connectors page open (it polls every
+# 5 s and sets this Redis key each time), so it lapses this long after the page is closed or its tab hidden.
+QR_WANTED_KEY = "connector:qr_wanted:{}"
+QR_WANTED_SECONDS = 20
 
 
 class ConnectorAccount(Base):

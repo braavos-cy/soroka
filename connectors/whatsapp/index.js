@@ -35,6 +35,12 @@ const MIME_EXT = {
 
 let sock = null
 let state = { status: 'starting', detail: '', qr: null }
+// Linked = this device has a WhatsApp session. Without one, a socket asks WhatsApp for a QR code every ~20 s and
+// gives up after ~3 min: that is done only while an admin has the Connectors page open (the core's want_qr), not
+// around the clock while nobody is there to scan the codes.
+let linked = false
+let wantQr = false
+const UNLINKED_DETAIL = 'not linked: open Admin > Connectors to show the QR code'
 let config = { chats: new Map(), privateCode: '' }
 const textBuffer = new Map() // chatId -> [{id, sender, sender_name, time, text}]
 const pendingAfter = new Map() // chatId -> [{eventId, deadline, remaining}]
@@ -64,6 +70,8 @@ async function refreshConfig() {
   try {
     const c = await core('GET', `/api/connector/config?platform=${PLATFORM}`)
     config = { chats: new Map(c.chats.map(x => [x.chat_id, x])), privateCode: c.private_code || '' }
+    wantQr = !!c.want_qr
+    syncQr()
     if (c.command === 'logout') return relink('logout requested from admin UI')
     await processLeaves(c.leave_chats || [])
     processReactions(c.reactions || []) // not awaited: paced sending must not hold up config refreshes
@@ -119,6 +127,19 @@ async function processLeaves(ids) {
       if (!error) for (const m of [config.chats, groupNames, textBuffer, pendingAfter]) m.delete(chatId)
     } catch (e) { log.warn({ err: e.message }, 'left-chat report failed') }
     finally { leaving.delete(chatId) }
+  }
+}
+
+// Not linked: a socket (showing QR codes) is open only while the admin page wants one
+function syncQr() {
+  if (linked || relinking) return
+  if (wantQr && !sock && !starting) start()
+  else if (!wantQr && sock) {
+    const s = sock
+    sock = null // its close event is ignored (see start)
+    try { s.end(undefined) } catch {}
+    log.info('admin page closed: no more QR codes until it is opened again')
+    setState('unlinked', UNLINKED_DETAIL)
   }
 }
 
@@ -377,6 +398,7 @@ async function relink(reason, unlinkOnPhone = true) {
     } catch (e) { if (e.code !== 'ENOENT') log.error({ err: e.message }, 'could not clear the session') }
     groupNames.clear(); textBuffer.clear(); pendingAfter.clear()
     lastGroupFetch = 0 // the next account's groups are reported as soon as it connects
+    linked = false
     setState('disconnected', reason)
   } finally { relinking = false }
   start()
@@ -384,10 +406,15 @@ async function relink(reason, unlinkOnPhone = true) {
 
 let starting = false
 async function start() {
-  if (starting) return
+  if (starting || (sock && !linked)) return // a QR socket is already open
   starting = true
   try {
     const { state: auth, saveCreds } = await useMultiFileAuthState(AUTH_DIR)
+    linked = !!auth.creds.me
+    if (!linked && !wantQr) {
+      if (state.status !== 'unlinked') setState('unlinked', UNLINKED_DETAIL)
+      return // syncQr() starts it when the admin page asks for a QR code
+    }
     const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }))
     const s = sock = makeWASocket({
       version, auth, logger: blog,
@@ -397,11 +424,15 @@ async function start() {
       fireInitQueries: true,
       generateHighQualityLinkPreview: false,
     })
-    sock.ev.on('creds.update', saveCreds)
+    sock.ev.on('creds.update', (u) => {
+      if (u.me) linked = true // the QR code was scanned: keep connecting even if the admin page is closed now
+      saveCreds()
+    })
     sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
       if (s !== sock) return // a socket that relink() already replaced
       if (qr) setState('qr', 'scan the QR code with the bot phone: WhatsApp > Linked devices', qr)
       if (connection === 'open') {
+        linked = true
         setState('connected', '')
         log.info({ me: sock.user?.id }, 'connected')
         reportGroups()
@@ -414,8 +445,14 @@ async function start() {
           starting = false
           return relink(`logged_out ${code}`, false) // WhatsApp already dropped the device
         }
-        setState('disconnected', `code ${code} ${msg}`.trim())
         starting = false
+        if (!linked && code !== DisconnectReason.restartRequired) {
+          // the QR codes ran out (408) without a scan: new ones only while the admin page is still open
+          sock = null
+          setState('unlinked', UNLINKED_DETAIL)
+          return syncQr()
+        }
+        setState('disconnected', `code ${code} ${msg}`.trim())
         setTimeout(start, code === DisconnectReason.restartRequired ? 500 : 5000)
         return
       }
