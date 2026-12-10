@@ -37,6 +37,14 @@ docker compose build api && docker compose run --rm --no-deps api python -m pyte
 
 Auto-deploy runs them on every new commit and does not deploy one that fails them.
 
+Integration tests (the real API and processing pipeline end to end): run against a throwaway Postgres and Redis that
+the script starts on a private Docker network and removes afterwards (production and dev data are never touched).
+They take about two minutes and are not part of auto-deploy:
+
+```sh
+docker compose build api && backend/tests/integration/run.sh
+```
+
 ## Production (auto-deploy)
 
 Production runs from `/opt/soroka` (separate from any dev checkout) and redeploys itself: a systemd timer checks

@@ -111,6 +111,8 @@ export function TierBadge({ tier, status }: { tier: string | null; status?: stri
   if (status && ['queued', 'processing', 'stopped', 'excluded'].includes(status)) return <span className="tier proc">{t(status)}</span>
   if (status === 'error') return <span className="tier low">{t('error')}</span>
   if (status === 'infected') return <span className="tier low">{t('infected')}</span>
+  // rejected: judged not a document; the quality of its processing (OK / check) means nothing there
+  if (status === 'rejected') return <span className="tier none">{t('status_rejected')}</span>
   if (!tier) return <span className="tier-empty">—</span>
   return <span className={'tier ' + tier}>{t('tier_' + tier)}</span>
 }

@@ -1,0 +1,172 @@
+"""Features that broke each other (found in a review, December 2026), checked end to end: real API, real pipeline."""
+from datetime import timedelta
+
+from sqlalchemy import text
+
+from soroka import models as m
+from soroka.db import SessionLocal, engine, now
+
+from .conftest import PHOTO_SIZE, alembic, document_photo, noise_photo, run_jobs
+
+FULL_FRAME = [[0, 0], [PHOTO_SIZE[0] - 1, 0], [PHOTO_SIZE[0] - 1, PHOTO_SIZE[1] - 1], [0, PHOTO_SIZE[1] - 1]]
+
+
+def test_new_database_is_set_up_by_migrations():
+    """`alembic upgrade head` on an empty database (a new install) failed at 0016: it renamed a column the schema
+    created by 0001 never had. The session fixture did exactly that; here the result is checked."""
+    with engine.connect() as c:
+        version = c.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        cols = {r[0] for r in c.execute(text(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'document'"))}
+    assert version == alembic("heads").stdout.split()[0]
+    assert "accepted_at" in cols
+    assert alembic("upgrade", "head").returncode == 0  # and again: nothing to do
+
+
+# ---------------------------------------------------------------- reprocess vs. classifier vs. retention
+def test_reprocess_never_rejects_an_accepted_document(api):
+    [d] = api.upload([("contract.jpg", document_photo(1))])
+    run_jobs()
+    assert api.doc(d)["status"] == "ready"
+    with SessionLocal() as db:
+        assert db.get(m.Document, d).accepted_at is not None
+    api.strict()  # a stricter threshold (or a new model): the classifier now says "not a document"
+    assert api.post(f"/api/documents/{d}/reprocess").status_code == 200
+    run_jobs()
+    doc = api.doc(d)
+    assert doc["status"] == "ready" and doc["rejected"] is None and doc["has_pdf"]
+    with SessionLocal() as db:
+        assert db.query(m.RejectedItem).filter_by(document_id=d).count() == 0
+        from soroka.scheduler import retention
+        retention(db)  # nothing for retention to delete
+        assert db.get(m.Document, d) is not None
+
+
+def test_new_uploads_are_still_rejected(api):
+    api.strict()
+    [d] = api.upload([("IMG_wall.jpg", noise_photo(2))])
+    run_jobs()
+    doc = api.doc(d)
+    assert doc["status"] == "rejected" and doc["rejected"]["reason"] == "classified_non_document"
+    with SessionLocal() as db:
+        assert db.get(m.Document, d).accepted_at is None
+
+
+def test_marking_every_page_of_an_accepted_document_rejects_it(api):
+    [d] = api.upload([("p1.jpg", document_photo(3)), ("p2.jpg", document_photo(4))], combine=True)
+    run_jobs()
+    assert api.doc(d)["status"] == "ready"
+    for p in api.doc(d)["pages"]:
+        r = api.post(f"/api/pages/{p['id']}/edit", json={"stage": "acceptance", "value": {"value": "non_document"}})
+        assert r.status_code == 200, r.text
+    run_jobs()
+    doc = api.doc(d)
+    assert doc["status"] == "rejected" and doc["rejected"]["reason"] == "marked_non_document"
+
+
+def test_rescued_document_stays_after_reprocess(api):
+    api.strict()
+    [d] = api.upload([("IMG_letter.jpg", document_photo(5))])
+    run_jobs()
+    assert api.doc(d)["status"] == "rejected"
+    assert api.post(f"/api/documents/{d}/rescue").status_code == 200
+    run_jobs()
+    assert api.doc(d)["status"] == "ready"
+    api.post(f"/api/documents/{d}/reprocess")
+    run_jobs()
+    assert api.doc(d)["status"] == "ready"
+
+
+# ---------------------------------------------------------------- undo vs. unfinished pages
+def test_undo_on_an_unfinished_page_processes_it_in_full(api):
+    [d] = api.upload([("p1.jpg", document_photo(6)), ("p2.jpg", document_photo(7))], combine=True)
+    run_jobs(max_jobs=1)  # only the split into pages: the page jobs still wait
+    p1, p2 = (p["id"] for p in api.doc(d)["pages"])
+    r = api.post(f"/api/pages/{p2}/edit", json={"stage": "acceptance", "value": {"value": "non_document"}})
+    assert r.status_code == 200
+    run_jobs()
+    assert api.page(p2)["status"] == "excluded"
+    assert api.post(f"/api/pages/{p2}/recipe/goto", json={"version": 1}).status_code == 200
+    run_jobs()
+    page = api.page(p2)
+    assert page["status"] == "ready"
+    assert {"acceptance", "crop", "orientation"} <= set(page["stages_detail"])
+    assert page["recipe"]["crop"]["quad"] != FULL_FRAME  # cropped to the page, like page 1
+    assert api.page(p1)["recipe"]["crop"]["quad"] != FULL_FRAME
+
+
+def test_undo_on_a_finished_page_renders_the_chosen_version(api):
+    [d] = api.upload([("p.jpg", document_photo(8))])
+    run_jobs()
+    pid = api.doc(d)["pages"][0]["id"]
+    api.post(f"/api/pages/{pid}/edit", json={"stage": "orientation", "value": {"angle": 180}})
+    run_jobs()
+    hist = api.page(pid)["history"]
+    edit_at = next(i for i, h in enumerate(hist) if h["note"] == "edit:orientation")
+    before_edit = hist[edit_at - 1]["version"]  # the automatic result the edit started from
+    assert api.post(f"/api/pages/{pid}/recipe/goto", json={"version": before_edit}).status_code == 200
+    run_jobs()
+    page = api.page(pid)
+    assert page["recipe_version"] == before_edit  # rendered as it is: no new automatic version (redo stays)
+    assert page["recipe"]["orientation"]["manual"] is False
+
+
+# ---------------------------------------------------------------- folder delete vs. Rejected
+def test_deleting_a_folder_leaves_its_rejected_documents_in_rejected(api):
+    folder = api.post("/api/folders", json={"name": "Chat"}).json()["id"]
+    api.strict()
+    [rej] = api.upload([("IMG_noise.jpg", noise_photo(9))], folder_id=folder)
+    run_jobs()
+    assert api.doc(rej)["status"] == "rejected"
+    shown = next(f["count"] for f in api.get("/api/folders").json() if f["id"] == folder)
+    assert shown == 0
+    r = api.delete(f"/api/folders/{folder}")  # empty as far as the folder list shows: no confirmation needed
+    assert r.status_code == 200, r.text
+    assert r.json()["trashed"] == 0
+    doc = api.doc(rej)
+    assert doc["status"] == "rejected" and doc["trashed_at"] is None and doc["folder_id"] is None
+    assert rej in api.listed("rejected") and rej not in api.listed("trash")
+
+
+def test_deleting_a_folder_still_trashes_its_documents(api):
+    folder = api.post("/api/folders", json={"name": "Old"}).json()["id"]
+    [d] = api.upload([("scan.jpg", document_photo(10))], folder_id=folder)
+    run_jobs()
+    assert api.delete(f"/api/folders/{folder}").status_code == 409  # not empty: asks first
+    assert api.delete(f"/api/folders/{folder}?confirm=true").json()["trashed"] == 1
+    assert d in api.listed("trash")
+
+
+# ---------------------------------------------------------------- rescue only out of Rejected
+def test_rescue_refuses_documents_that_are_not_rejected(api):
+    [d] = api.upload([("letter.jpg", document_photo(11))])
+    run_jobs()
+    pid = api.doc(d)["pages"][0]["id"]
+    versions = len(api.page(pid)["history"])
+    r = api.post(f"/api/documents/{d}/rescue")
+    assert r.status_code == 409 and r.json()["detail"] == "not_rejected"
+    assert api.doc(d)["status"] == "ready" and len(api.page(pid)["history"]) == versions
+    api.post("/api/documents/bulk", json={"ids": [d], "action": "trash"})
+    assert api.post(f"/api/documents/{d}/rescue").status_code == 409
+    assert api.post("/api/documents/bulk", json={"ids": [d], "action": "rescue"}).json()["count"] == 0
+    assert api.doc(d)["trashed_at"] is not None
+
+
+# ---------------------------------------------------------------- migration 0019 on existing data
+def test_migration_marks_accepted_documents_and_untrashes_rejected_ones(api):
+    [ok] = api.upload([("ok.jpg", document_photo(12))])
+    run_jobs()
+    assert api.doc(ok)["status"] == "ready"
+    api.strict()
+    [rej] = api.upload([("IMG_x.jpg", noise_photo(13))])
+    run_jobs()
+    assert alembic("downgrade", "0018").returncode == 0
+    assert alembic("current").stdout.split()[0] == "0018"  # really applied (not rolled back unseen)
+    with engine.begin() as c:  # a rejected document trashed by a folder deletion before the fix
+        c.execute(text("UPDATE document SET trashed_at = :t WHERE id = :i"), {"t": now() - timedelta(days=1), "i": rej})
+    r = alembic("upgrade", "head")
+    assert r.returncode == 0, r.stderr[-3000:]
+    with SessionLocal() as db:
+        assert db.get(m.Document, ok).accepted_at is not None
+        d = db.get(m.Document, rej)
+        assert d.accepted_at is None and d.trashed_at is None and d.status == "rejected"

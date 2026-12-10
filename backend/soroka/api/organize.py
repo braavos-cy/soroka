@@ -114,8 +114,10 @@ def delete_folder(fid: int, request: Request, confirm: bool = False, p: Principa
         raise HTTPException(400, "system_folder")
     ids = subtree_ids(db, fid)
     if not confirm:
+        # what the folder list counts: rejected documents are not in it (and are not trashed with the folder)
         active = db.query(func.count(m.Document.id)).filter(m.Document.folder_id.in_(ids),
-                                                            m.Document.trashed_at.is_(None)).scalar()
+                                                            m.Document.trashed_at.is_(None),
+                                                            m.Document.status != "rejected").scalar()
         if active or len(ids) > 1:
             raise HTTPException(409, f"not_empty:{active}")
     return {"trashed": delete_folders(db, p, client_ip(request), [fid])}
@@ -123,19 +125,20 @@ def delete_folder(fid: int, request: Request, confirm: bool = False, p: Principa
 
 def delete_folders(db: DB, p: Principal, ip: str | None, fids: list[int]) -> int:
     """Deletes the folders with everything under them; their documents go to Trash (restored without a folder).
-    Commits. Returns how many documents were trashed."""
+    Rejected ones stay in Rejected, without the folder: Rejected is left by rescue or deletion, never into the Trash
+    (trashed as well, they were rejected and trashed at once). Commits. Returns how many documents were trashed."""
     folders = db.query(m.Folder).filter(m.Folder.id.in_(fids or [-1])).all()
     if any(f.is_system for f in folders):
         raise HTTPException(400, "system_folder")
     trees = {f.id: set(subtree_ids(db, f.id)) for f in folders}
     ids = set().union(*trees.values()) if trees else set()
     docs = db.query(m.Document).filter(m.Document.folder_id.in_(ids or [-1])).all()
-    active = [d for d in docs if d.trashed_at is None]
+    active = [d for d in docs if d.trashed_at is None and d.status != "rejected"]
     trashed_in = {g: sum(1 for d in active if d.folder_id in t) for g, t in trees.items()}  # for the audit log
     for d in docs:
         d.folder_id = None
-        if d.trashed_at is None:
-            d.trashed_at, d.trashed_by = now(), p.user_id
+    for d in active:
+        d.trashed_at, d.trashed_by = now(), p.user_id
     db.query(m.RegisteredChat).filter(m.RegisteredChat.folder_id.in_(ids or [-1])).update(
         {"folder_id": None}, synchronize_session=False)
     # a folder inside another one deleted here goes with it (the database removes subfolders)

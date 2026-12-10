@@ -264,6 +264,9 @@ class Document(Base):
     queue: Mapped[str] = mapped_column(String(10), default="high")
     trashed_at: Mapped[datetime | None] = ts(index=True)
     trashed_by: Mapped[int | None] = mapped_column(Integer)
+    # first finished as a document (not rejected): from then on the classifier never rejects it, so a reprocess
+    # (or a new model or stricter thresholds) cannot send a filed document to Rejected and on to deletion
+    accepted_at: Mapped[datetime | None] = ts()
     created_at: Mapped[datetime] = ts(default=now)
     updated_at: Mapped[datetime] = ts(default=now, onupdate=now, index=True)
 

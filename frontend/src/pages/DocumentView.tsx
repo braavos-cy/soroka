@@ -20,14 +20,15 @@ const worstTier = (...ts: (string | null | undefined)[]) =>
   ts.filter((x): x is string => !!x && x in TIER_RANK).sort((a, b) => TIER_RANK[a] - TIER_RANK[b])[0] ?? null
 
 // what the badge under a page thumbnail shows: a processing state, or the quality tier (reviewed = OK)
-const CAT_ORDER = ['high', 'medium', 'low', 'error', 'processing', 'queued', 'stopped', 'excluded', 'none']
-function pageCat(p: any): string {
+const CAT_ORDER = ['high', 'medium', 'low', 'error', 'processing', 'queued', 'stopped', 'excluded', 'rejected', 'none']
+function pageCat(p: any, docStatus?: string): string {
+  if (docStatus === 'rejected') return 'rejected' // judged as a whole: no OK / check on its pages
   if (['queued', 'processing', 'stopped', 'excluded', 'error'].includes(p.status)) return p.status
   return p.reviewed ? 'high' : p.tier || 'none'
 }
-const CAT_COLOR: Record<string, string> = { high: 'var(--ok)', medium: 'var(--warn)', low: 'var(--bad)', error: 'var(--bad)', none: 'var(--muted)' }
+const CAT_COLOR: Record<string, string> = { high: 'var(--ok)', medium: 'var(--warn)', low: 'var(--bad)', error: 'var(--bad)', none: 'var(--muted)', rejected: 'var(--muted)' }
 const catColor = (k: string) => CAT_COLOR[k] || 'var(--accent)'
-const catLabel = (t: (k: string) => string, k: string) => (['high', 'medium', 'low'].includes(k) ? t('tier_' + k) : k === 'none' ? '—' : t(k))
+const catLabel = (t: (k: string) => string, k: string) => (['high', 'medium', 'low'].includes(k) ? t('tier_' + k) : k === 'none' ? '—' : k === 'rejected' ? t('status_rejected') : t(k))
 
 export default function DocumentView() {
   const { id } = useParams()
@@ -61,10 +62,10 @@ export default function DocumentView() {
   const [thFilter, setThFilter] = useState<string | null>(null)
   // filtering by status and the open page left that status (accepted, or re-processed into another one):
   // move on to the first page that still has it. Not while the page is being processed - its status is temporary.
-  const curCat = doc?.pages?.[pageIdx] ? pageCat(doc.pages[pageIdx]) : null
+  const curCat = doc?.pages?.[pageIdx] ? pageCat(doc.pages[pageIdx], doc.status) : null
   useEffect(() => {
     if (!thFilter || !doc || !curCat || curCat === thFilter || ['queued', 'processing'].includes(curCat)) return
-    const i = doc.pages.findIndex((p: any) => pageCat(p) === thFilter)
+    const i = doc.pages.findIndex((p: any) => pageCat(p, doc.status) === thFilter)
     if (i >= 0) setPageIdx(i)
   }, [thFilter, curCat, doc])
 
@@ -178,14 +179,14 @@ export default function DocumentView() {
   const tabs = (locked ? ['info', 'text'] : ['pipeline', 'info', 'text']).filter((k) => !(plainText && k === 'text')) as ('pipeline' | 'info' | 'text')[]
   // page statuses present in this document, in a fixed order, with page counts
   const counts: Record<string, number> = {}
-  for (const p of doc.pages) counts[pageCat(p)] = (counts[pageCat(p)] || 0) + 1
+  for (const p of doc.pages) counts[pageCat(p, doc.status)] = (counts[pageCat(p, doc.status)] || 0) + 1
   const cats = CAT_ORDER.filter((k) => counts[k]).map((k) => [k, counts[k]] as const)
   // one status at a time; a status no page has any more falls back to "all"
   const activeCat = thFilter && counts[thFilter] ? thFilter : null
   const pickCat = (k: string | null) => {
     setThFilter(k)
     // the open page is not of this status: go to the first page that is
-    if (k && pageCat(doc.pages[pageIdx]) !== k) setPageIdx(doc.pages.findIndex((p: any) => pageCat(p) === k))
+    if (k && pageCat(doc.pages[pageIdx], doc.status) !== k) setPageIdx(doc.pages.findIndex((p: any) => pageCat(p, doc.status) === k))
   }
   return (
     <div className="doc-view">
@@ -200,7 +201,7 @@ export default function DocumentView() {
             <TagAdder exclude={doc.tags} onAdd={(tid) => patch({ tag_ids: [...doc.tags, tid] })} />
             <TagChips singleLine ids={doc.tags} onRemove={(tid) => patch({ tag_ids: doc.tags.filter((x: number) => x !== tid) })} />
           </>}
-          {doc.status === 'rejected' && <button className="primary" title={t('rescue')} onClick={() => post(`/api/documents/${doc.id}/rescue`)}><span className="lbl-wide">{t('rescue')}</span><span className="lbl-narrow">{t('rescue_short')}</span></button>}
+          {doc.status === 'rejected' && !trashed && <button className="primary" title={t('rescue')} onClick={() => post(`/api/documents/${doc.id}/rescue`)}><span className="lbl-wide">{t('rescue')}</span><span className="lbl-narrow">{t('rescue_short')}</span></button>}
           {trashed && <button onClick={restore}><ArchiveRestore size={15} /> <span className="lbl-phone-hide">{t('restore')}</span></button>}
           <Menu icon={<Download size={15} />} label={t('download')} align="right" className="dl-btn" title={t('download')}
             items={[...(doc.has_pdf ? [{ key: 'pdf', label: t('processed_pdf') }] : []), { key: 'original', label: t('original') }, { key: 'text', label: t('plain_text') },
@@ -229,10 +230,10 @@ export default function DocumentView() {
             ))}
           </div>
           <div className="th-list" ref={thList}>
-            {doc.pages.map((p: any, i: number) => (activeCat && pageCat(p) !== activeCat) ? null : (
+            {doc.pages.map((p: any, i: number) => (activeCat && pageCat(p, doc.status) !== activeCat) ? null : (
               <div key={p.id} className={'th' + (i === pageIdx ? ' sel' : '')} onClick={() => setPageIdx(i)} {...pressable(() => setPageIdx(i))} title={`${t('page')} ${i + 1}`}>
                 <div className="th-img"><PageThumb pageId={p.id} v={p.thumb_v} status={p.status} /></div>
-                <div className="th-foot"><span>{i + 1}</span><TierBadge tier={p.reviewed ? 'high' : p.tier} status={p.status} /></div>
+                <div className="th-foot"><span>{i + 1}</span><TierBadge tier={p.reviewed ? 'high' : p.tier} status={doc.status === 'rejected' ? 'rejected' : p.status} /></div>
               </div>
             ))}
           </div>

@@ -532,7 +532,7 @@ def bulk(body: BulkIn, request: Request, p: Principal = Depends(ui_user), db: DB
         _enqueue_reprocess(jobs, "default" if len(jobs) <= 20 else "low")
         return {"ok": True, "count": len(docs)}
     elif body.action == "rescue":  # Rejected: the selection saved as documents, in one request
-        docs = [d for d in docs if d.status == "rejected"]
+        docs = [d for d in docs if d.status == "rejected" and d.trashed_at is None]
         redo = {d.id: _rescue(db, d, p) for d in docs}
         audit(db, p, "documents_rescued", ",".join(str(d.id) for d in docs), client_ip(request))
         db.commit()
@@ -554,6 +554,10 @@ def bulk(body: BulkIn, request: Request, p: Principal = Depends(ui_user), db: DB
 def rescue(doc_id: int, request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     """Rejected -> force-save as a document (§4.2, §4.3)."""
     d = _get_doc(db, doc_id)
+    if d.status != "rejected" or d.trashed_at is not None:
+        # only out of Rejected: on a live document it set every page to "document" by hand and restarted it; on a
+        # trashed one it left the document "processing" in the Trash
+        raise HTTPException(409, "not_rejected")
     jobs = _rescue(db, d, p)
     audit(db, p, "document_rescued", d.id, client_ip(request))
     db.commit()
@@ -1100,11 +1104,16 @@ def goto_recipe(page_id: int, body: GotoIn, p: Principal = Depends(ui_user), db:
     r = db.query(m.Recipe).filter_by(page_id=pg.id, version=body.version).one_or_none()
     if r is None:
         raise HTTPException(404)
+    # re-render the chosen version exactly (no re-estimation -> no new auto version, redo stays valid). Not when it
+    # holds no estimates to render: the page never finished (stopped, failed, marked "not a document" before it was
+    # processed) or the version is the initial one. Rendered from OCR on, such a page came out as the whole photo,
+    # uncropped and unturned, and marked done: it is processed from the first stage instead.
+    crop = normalize(r.data)["crop"]
+    unprocessed = pg.status != "ready" or (pg.kind == "image" and crop["quad"] is None and crop["mode"] is None)
     pg.current_recipe_id = r.id
     pg.status = "queued"
     db.commit()
-    # re-render the chosen version exactly (no re-estimation -> no new auto version, redo stays valid)
-    enqueue_page(pg.id, "ocr", "default")
+    enqueue_page(pg.id, "quality" if unprocessed else "ocr", "default")
     return {"ok": True}
 
 

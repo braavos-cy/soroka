@@ -421,9 +421,10 @@ def _process_image_page(db, page: m.Page, run: PageRun, forced: bool, rescue: li
 
     # 2b. acceptance, final decision with OCR evidence (§4): the pre-OCR heuristic only sees blobs and colours;
     # a page on which OCR finds no real words is not a document, whatever its shape or colour.
-    if run.auto("acceptance") and not forced:
+    if run.auto("acceptance"):
         # no text inside the crop: maybe the wrong boundary, try the next one. Not when the classifier is sure the
         # photo is a document: an empty passport or form page has no text, and its crop is not the problem.
+        # Force-saved pages too (accepted documents reprocessed): only the rejection below is skipped for them.
         acc = run.stages.get("acceptance", {}).get("info", {})
         sure_doc = acc.get("model_prob", 0.0) >= appsettings.get(db, "accept_doc_threshold")
         if result.get("real_words", 0) <= 2 and run.auto("crop") and not sure_doc:
@@ -435,7 +436,8 @@ def _process_image_page(db, page: m.Page, run: PageRun, forced: bool, rescue: li
                 alts = rescue[1:]
             if alts:
                 return _process_image_page(db, page, run, forced, rescue=alts)
-        _acceptance_with_ocr(db, run, result, C.paper_white(img))
+        if not forced:
+            _acceptance_with_ocr(db, run, result, C.paper_white(img))
 
 
 def _gated_out(db, run: PageRun, page: m.Page, orig: np.ndarray, forced: bool) -> bool:
@@ -940,14 +942,20 @@ def finalize_document(document_id: int) -> None:
                   if p.kind == "image"]
         manual_doc = "document" in manual.values()
         all_image = pages and all(p.kind == "image" for p in pages)
-        if all_image and not forced and not manual_doc and accept and all(a == "non_document" for a in accept):
-            _reject(db, doc, "classified_non_document")
+        # every page marked "not a document" by hand: rejected even when force-saved or accepted before (as a
+        # single page marked so is, at once: edit_page)
+        all_marked = all_image and all(manual[p.id] == "non_document" for p in pages)
+        if all_marked or (all_image and not forced and not manual_doc and accept
+                          and all(a == "non_document" for a in accept)):
+            _reject(db, doc, "marked_non_document" if all_marked else "classified_non_document")
             reactions.on_finalized(db, doc)
             db.commit()
             return
         if doc.status != "rejected":
             doc.status = "error" if errors and len(errors) == len(pages) else "ready"
             doc.status_detail = f"{len(errors)} page(s) failed" if errors else ""
+            if doc.status == "ready" and doc.accepted_at is None:
+                doc.accepted_at = now()  # from now on never rejected by the classifier (see _forced)
             # no longer rejected (however it got here): its rejection record goes, or retention deleted the
             # document for good when the record expired
             db.query(m.RejectedItem).filter_by(document_id=doc.id).delete()
@@ -1210,8 +1218,10 @@ def process_document(document_id: int) -> None:
 
 
 def _forced(doc: m.Document) -> bool:
-    """Saved whatever it looks like: a bot mention, a private chat, an import, a rescue from Rejected."""
-    return bool(doc.ingest_event and doc.ingest_event.forced)
+    """Saved whatever it looks like: a bot mention, a private chat, an import; or a document that already finished
+    as one (accepted_at): reprocessing it, perhaps with a stricter threshold or a new model, must not send it to
+    Rejected, from where it is deleted for good. (A rescue from Rejected sets its pages to "document" by hand.)"""
+    return bool(doc.accepted_at is not None or (doc.ingest_event and doc.ingest_event.forced))
 
 
 def process_page_job(page_id: int, from_stage: str, forced: bool = False) -> None:
