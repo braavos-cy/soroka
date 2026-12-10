@@ -189,12 +189,16 @@ mark { background: var(--mark); color: inherit; padding: 0 1px; border-radius: 2
 /* one line: back, name, show in folders, tags, actions */
 .dh-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .dh-row > * { flex: none; } .dh-row > .chips-line { flex: 1 1 0; width: 0; }
+/* a label with a long and a short form: the short one on phones (see the 640px rules) */
+.lbl-narrow { display: none; }
+
 /* the name: as wide as the name, at most 20% of the bar (then shortened in the middle; .title-show lies over the field) */
 .doc-head .title-box { position: relative; flex: 0 1 auto; min-width: 0; max-width: 20%; height: 32px; font-size: 16px; font-weight: 600; }
 .doc-head .title-sizer { display: block; visibility: hidden; white-space: pre; overflow: hidden; padding: 0 10px; line-height: 32px; }
 .doc-head .title-input { position: absolute; left: 0; top: 0; width: 100%; height: 100%; font-size: inherit; font-weight: inherit;
   border-color: transparent; background: transparent; color: transparent; caret-color: var(--text); }
 .doc-head .title-input:hover { border-color: var(--border); }
+.doc-head .title-box.ro { max-width: 60%; }  /* not editable (Trash, Rejected): no tags beside it */
 .doc-head .title-show { position: absolute; left: 9px; right: 9px; top: 50%; transform: translateY(-50%); pointer-events: none; }
 /* editing: the field opens over the rest of the bar, everything else is dimmed */
 .doc-head .title-box.editing .title-input { z-index: 5; color: var(--text); background: var(--panel); border-color: var(--accent); box-shadow: 0 2px 10px rgba(0,0,0,.12); }
@@ -458,6 +462,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent-weak); }
   .toolbar .upload-btn { position: fixed; right: 16px; bottom: calc(76px + env(safe-area-inset-bottom)); z-index: 25; width: 54px; height: 54px; padding: 0; border-radius: 50%; box-shadow: 0 4px 14px rgba(0,0,0,.28); }
   .toolbar .upload-btn svg { width: 22px; height: 22px; }
   .toolbar .upload-btn > span, .lbl-phone-hide { display: none; }
+  .lbl-wide { display: none; } .lbl-narrow { display: inline; }
   /* selection: count + Select all / Clear in the bar; the actions replace the tab bar at the bottom */
   .toolbar.selecting > b { flex: 1 1 auto; }
   .toolbar.selecting > .spacer { display: none; }

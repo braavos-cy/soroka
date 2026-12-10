@@ -1,4 +1,5 @@
 """Common ingestion (requirements §3.1): every incoming item becomes an ingest_event + documents."""
+import hashlib
 import io
 import os
 import re
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session as DB
 
 from . import models as m
 from . import reactions
+from .db import lock_originals
 from .formats import MAX_FILE_SIZE, sniff
 from .jobs import enqueue_document
 from .storage import storage
@@ -73,7 +75,7 @@ class IngestMeta:
     context: list = field(default_factory=list)
     extra: dict = field(default_factory=dict)
     forced: bool = False
-    force_reason: str = ""  # mention_caption | mention_reply | private_forward | rescue
+    force_reason: str = ""  # mention_caption | mention_reply | private_forward
     # destination (uploads / extension); bots use chat registration
     folder_id: int | None = None
     tag_ids: list[int] = field(default_factory=list)
@@ -189,6 +191,9 @@ def ingest(db: DB, meta: IngestMeta, files: list[InFile], uploaded_by: int | Non
         else:
             groups.setdefault(folder_id, []).append(f)
 
+    # the contents of everything about to be stored, locked against a purge of the same contents (see lock_originals)
+    lock_originals(db, (hashlib.sha256(f.data).hexdigest() for fl in groups.values() for f in fl
+                        if len(f.data) <= MAX_FILE_SIZE))
     created, duplicates = [], []
     seen_sha: set[str] = set()
     for fid, flist in groups.items():

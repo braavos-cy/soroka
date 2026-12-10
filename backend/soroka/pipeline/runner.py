@@ -27,7 +27,7 @@ from ..config import settings
 from ..db import SessionLocal, now
 from ..formats import sniff
 from ..jobs import enqueue_document, enqueue_page
-from ..search import index_document
+from ..search import current_page_ids, index_document
 from ..storage import storage
 from . import cv as C
 from . import docclass as D
@@ -948,6 +948,9 @@ def finalize_document(document_id: int) -> None:
         if doc.status != "rejected":
             doc.status = "error" if errors and len(errors) == len(pages) else "ready"
             doc.status_detail = f"{len(errors)} page(s) failed" if errors else ""
+            # no longer rejected (however it got here): its rejection record goes, or retention deleted the
+            # document for good when the record expired
+            db.query(m.RejectedItem).filter_by(document_id=doc.id).delete()
         index_document(db, doc)
         reactions.on_finalized(db, doc)
         db.commit()
@@ -1135,7 +1138,11 @@ def resume_processing(db, doc: m.Document) -> bool:
     """Continue a document taken out of the trash: finished pages are kept, the others are processed from the start.
     Also one still marked queued / processing: no job runs for a trashed document (a folder deleted before
     deleting stopped processing left its documents like that)."""
-    if doc.status not in ("stopped", "queued", "processing"):
+    if doc.status in ("rejected", "infected"):  # restored to where it was: Rejected stays rejected
+        return False
+    if doc.status not in ("stopped", "queued", "processing") and not db.query(m.Page.id).filter(
+            m.Page.id.in_(current_page_ids(db, doc) or [-1]), m.Page.status == "stopped").first():
+        # finished, and no page left stopped (pages edited in the trash by older versions were left like that)
         return False
     doc.status = "processing"
     db.commit()
@@ -1147,7 +1154,7 @@ def process_document(document_id: int) -> None:
     db = SessionLocal()
     try:
         doc = db.get(m.Document, document_id)
-        if halted(doc):
+        if halted(doc) or doc.status == "infected":  # an infected file is never processed (nor scanned again)
             return
         doc.status = "processing"
         db.commit()

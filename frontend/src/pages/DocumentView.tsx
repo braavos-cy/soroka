@@ -142,6 +142,9 @@ export default function DocumentView() {
 
   if (!doc) return <div className="page-pad muted">{t('loading')}</div>
   const trashed = !!doc.trashed_at
+  // Trash and Rejected are only looked at: compare, info and text, download, restore / rescue, delete for good.
+  // No title, tag or page edits there (the server refuses them as well).
+  const locked = trashed || doc.status === 'rejected'
   const isAdmin = user.role === 'admin'
   const toTrash = () => {
     // leave at once; the server stops the processing in the background of this page change
@@ -158,9 +161,10 @@ export default function DocumentView() {
   }
   // rarely used / destructive actions live in the "…" menu
   const more = [
-    ...(!trashed ? [{ key: 'reprocess', label: t('reprocess'), icon: <RefreshCw size={14} /> }] : []),
-    ...(trashed ? [] : [{ key: 'trash', label: t('to_trash'), icon: <Trash2 size={14} />, danger: true }]),
-    ...(isAdmin && (trashed || doc.status === 'rejected') ? [{ key: 'purge', label: t('purge'), icon: <Trash2 size={14} />, danger: true }] : []),
+    // never for an infected file: it is not processed again
+    ...(!locked && doc.status !== 'infected' ? [{ key: 'reprocess', label: t('reprocess'), icon: <RefreshCw size={14} /> }] : []),
+    ...(locked ? [] : [{ key: 'trash', label: t('to_trash'), icon: <Trash2 size={14} />, danger: true }]),
+    ...(isAdmin && locked ? [{ key: 'purge', label: t('purge'), icon: <Trash2 size={14} />, danger: true }] : []),
   ]
   const onMore = (k: string) => {
     if (k === 'reprocess') post(`/api/documents/${doc.id}/reprocess`)
@@ -170,7 +174,8 @@ export default function DocumentView() {
   const multi = doc.pages.length > 1
   // a plain-text file shows its text in the main view: no separate Text tab (a link to it opens Info)
   const plainText = page?.kind === 'text'
-  const shownTab = plainText && tab === 'text' ? 'info' : tab
+  const shownTab = (plainText && tab === 'text') || (locked && tab === 'pipeline') ? 'info' : tab
+  const tabs = (locked ? ['info', 'text'] : ['pipeline', 'info', 'text']).filter((k) => !(plainText && k === 'text')) as ('pipeline' | 'info' | 'text')[]
   // page statuses present in this document, in a fixed order, with page counts
   const counts: Record<string, number> = {}
   for (const p of doc.pages) counts[pageCat(p)] = (counts[pageCat(p)] || 0) + 1
@@ -188,12 +193,14 @@ export default function DocumentView() {
       <div className="doc-head">
         <div className="dh-row">
           <button className="icon" onClick={goBack} title={t('back')}><ArrowLeft size={18} /></button>
-          <button className="icon" onClick={() => showPlace()} title={t('show_in_folders') + ': ' + (doc.folder_id ? folderPath(folders, doc.folder_id) : t('no_folder'))}><FolderSearch size={16} /></button>
+          {!locked && <button className="icon" onClick={() => showPlace()} title={t('show_in_folders') + ': ' + (doc.folder_id ? folderPath(folders, doc.folder_id) : t('no_folder'))}><FolderSearch size={16} /></button>}
           {/* an empty title is not saved: clearing is only to type a new one */}
-          <TitleInput title={doc.title} onSave={(v) => patch({ title: v })} />
-          <TagAdder exclude={doc.tags} onAdd={(tid) => patch({ tag_ids: [...doc.tags, tid] })} />
-          <TagChips singleLine ids={doc.tags} onRemove={(tid) => patch({ tag_ids: doc.tags.filter((x: number) => x !== tid) })} />
-          {doc.status === 'rejected' && <button className="primary" onClick={() => post(`/api/documents/${doc.id}/rescue`)}>{t('rescue')}</button>}
+          {locked ? <TitleShow title={doc.title} /> : <>
+            <TitleInput title={doc.title} onSave={(v) => patch({ title: v })} />
+            <TagAdder exclude={doc.tags} onAdd={(tid) => patch({ tag_ids: [...doc.tags, tid] })} />
+            <TagChips singleLine ids={doc.tags} onRemove={(tid) => patch({ tag_ids: doc.tags.filter((x: number) => x !== tid) })} />
+          </>}
+          {doc.status === 'rejected' && <button className="primary" title={t('rescue')} onClick={() => post(`/api/documents/${doc.id}/rescue`)}><span className="lbl-wide">{t('rescue')}</span><span className="lbl-narrow">{t('rescue_short')}</span></button>}
           {trashed && <button onClick={restore}><ArchiveRestore size={15} /> <span className="lbl-phone-hide">{t('restore')}</span></button>}
           <Menu icon={<Download size={15} />} label={t('download')} align="right" className="dl-btn" title={t('download')}
             items={[...(doc.has_pdf ? [{ key: 'pdf', label: t('processed_pdf') }] : []), { key: 'original', label: t('original') }, { key: 'text', label: t('plain_text') },
@@ -236,9 +243,9 @@ export default function DocumentView() {
         </div>
         <div className="side">
           <div className="tabs">
-            {(plainText ? ['pipeline', 'info'] as const : ['pipeline', 'info', 'text'] as const).map((k) => <button key={k} className={shownTab === k ? 'active' : ''} onClick={() => setTab(k)}>{t(k)}</button>)}
+            {tabs.map((k) => <button key={k} className={shownTab === k ? 'active' : ''} onClick={() => setTab(k)}>{t(k)}</button>)}
           </div>
-          {shownTab === 'pipeline' && page && <PipelinePanel page={page} edit={edit} post={post} setMode={setMode} mode={mode} setPreview={setPreview} />}
+          {shownTab === 'pipeline' && page && !locked && <PipelinePanel page={page} edit={edit} post={post} setMode={setMode} mode={mode} setPreview={setPreview} />}
           {shownTab === 'info' && <InfoPanel doc={doc} q={q} focus={focus} page={page} pageNo={(doc.pages?.length || 0) > 1 ? pageIdx + 1 : null} />}
           {shownTab === 'text' && page &&<div className="page-pad"><div className="pre">{page.text ? <Marked text={page.text} q={q} scroll at={at} /> : t('no_text')}</div></div>}
         </div>
@@ -300,6 +307,16 @@ function Marked({ text, q, scroll, at }: { text: string; q: string; scroll?: boo
  *  While editing, the field opens over the rest of the bar to its right end (the other controls are dimmed),
  *  and goes back to its small size afterwards. Saved on blur or Enter, Esc puts the old name back; an emptied
  *  name is not saved. */
+/** The name, not editable (Trash, Rejected): laid out like TitleInput, with the room the tags would take. */
+function TitleShow({ title }: { title: string }) {
+  return (
+    <span className="title-box ro" title={title}>
+      <span className="title-sizer" aria-hidden>{title || ' '}</span>
+      <FileName name={title} tail={8} className="title-show" />
+    </span>
+  )
+}
+
 function TitleInput({ title, onSave }: { title: string; onSave: (v: string) => void }) {
   const [v, setV] = useState(title)
   const [width, setWidth] = useState<number | null>(null)

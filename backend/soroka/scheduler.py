@@ -51,8 +51,9 @@ def retention(db) -> None:
     purge(db, *old)  # in one pass (processing stopped and shared pages looked up once for all)
     for d in old:
         db.add(m.AuditLog(action="trash_auto_purged", target=str(d.id)))
+    # only documents that are still rejected: a record left on one that was accepted since must not delete it
     expired = db.query(m.Document).join(m.RejectedItem, m.RejectedItem.document_id == m.Document.id) \
-        .filter(m.RejectedItem.expires_at < now()).all()
+        .filter(m.RejectedItem.expires_at < now(), m.Document.status == "rejected").all()
     purge(db, *expired)
     for d in expired:
         db.add(m.AuditLog(action="rejected_expired", target=str(d.id)))
@@ -70,7 +71,9 @@ def retention(db) -> None:
             break
         d = db.get(m.Document, r.document_id)
         total -= r.size
-        if d:
+        if d is not None and d.status != "rejected":  # a stale record (accepted since): dropped, not the document
+            db.delete(r)
+        elif d:
             purge(db, d)
             db.add(m.AuditLog(action="rejected_storage_pressure", target=str(r.document_id)))
         db.commit()

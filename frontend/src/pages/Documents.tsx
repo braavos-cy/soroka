@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, DocSummary, downloadUrl, Folder } from '../api'
 import { errText, plural, useT } from '../i18n'
 import { folderPath, folderPaths, useStore } from '../store'
-import { DND, DND_DOCS } from '../components/Sidebar'
+import { DND, DND_DOCS, DND_LOCKED } from '../components/Sidebar'
 import { setMultiDragImage } from '../components/dragGhost'
 import UploadModal, { checkItems, dragVerdict, Item, itemsFromDrop, skippedMessage, toUploads } from '../components/Upload'
 import { fmtMB, UpTask, useUploads } from '../components/uploads'
@@ -28,6 +28,12 @@ type CardActs = {
   rescue: (id: number) => void; restore: (id: number) => void
 }
 
+/** Documents are dragged into a folder, out of folders or to the trash. From Trash or Rejected only into a folder (or
+ *  out of folders): that restores / rescues them there; the Trash tab does not take them. */
+function docDrag(_view: string, d: DocSummary, acts: CardActs) {
+  return { draggable: true, onDragStart: (e: React.DragEvent) => acts.dragStart(e, d) }
+}
+
 /** A card's tag line, below its name. Always there, also without tags (an invisible chip holds its height): the name
  *  and its counts stay in the same place on every card, tagged or not. */
 function CardTags({ ids }: { ids: number[] }) {
@@ -39,7 +45,7 @@ function CardTags({ ids }: { ids: number[] }) {
 const DocCard = memo(function DocCard({ d, selected, view, acts }: { d: DocSummary; selected: boolean; view: string; acts: CardActs }) {
   const { t, lang } = useT()
   return (
-    <div data-doc-id={d.id} className={'doc-card' + (selected ? ' sel' : '')} onClick={() => acts.click(d)} {...pressable(() => acts.click(d))} draggable onDragStart={(e) => acts.dragStart(e, d)}>
+    <div data-doc-id={d.id} className={'doc-card' + (selected ? ' sel' : '')} onClick={() => acts.click(d)} {...pressable(() => acts.click(d))} {...docDrag(view, d, acts)}>
       <input type="checkbox" className="chk" checked={selected} onClick={(e) => e.stopPropagation()} onChange={() => acts.toggle(d.id)} />
       <span className="tierdot"><TierBadge tier={d.needs_review ? 'low' : d.tier} status={d.status} /></span>
       <div className="thumb"><PageThumb pageId={d.first_page_id} v={d.thumb_v} status={d.status} original={d.status === 'rejected'} /></div>
@@ -48,9 +54,9 @@ const DocCard = memo(function DocCard({ d, selected, view, acts }: { d: DocSumma
           <FileName name={d.title} className="t" />
           {d.page_count > 0 && <span className="pages-count" title={plural(t, lang, d.page_count, 'pl_pages')}><Files size={13} />{d.page_count}</span>}
         </div>
-        {view === 'rejected' && <button onClick={(e) => { e.stopPropagation(); acts.rescue(d.id) }}>{t('rescue')}</button>}
+        {view === 'rejected' && <button title={t('rescue')} onClick={(e) => { e.stopPropagation(); acts.rescue(d.id) }}>{t('rescue_short')}</button>}
         {view === 'trash' && <button onClick={(e) => { e.stopPropagation(); acts.restore(d.id) }}>{t('restore')}</button>}
-        <CardTags ids={d.tags} />
+        {view === 'active' && <CardTags ids={d.tags} />}
       </div>
     </div>
   )
@@ -140,14 +146,14 @@ const FolderRow = memo(function FolderRow({ f, kids, selected, over, acts }: Fol
 const DocRow = memo(function DocRow({ d, selected, view, folder, acts }: { d: DocSummary; selected: boolean; view: string; folder: string; acts: CardActs }) {
   const { t } = useT()
   return (
-    <tr data-doc-id={d.id} className={selected ? 'sel' : ''} onClick={() => acts.click(d)} style={{ cursor: 'pointer' }} draggable onDragStart={(e) => acts.dragStart(e, d)}>
+    <tr data-doc-id={d.id} className={selected ? 'sel' : ''} onClick={() => acts.click(d)} style={{ cursor: 'pointer' }} {...docDrag(view, d, acts)}>
       <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={selected} onChange={() => acts.toggle(d.id)} /></td>
       <td className="title-cell"><FileName name={d.title} /><Snippet text={d.snippet} /></td>
       <td className="small muted">{folder}</td>
-      <td><TagChips ids={d.tags} /></td>
+      {view === 'active' && <td><TagChips ids={d.tags} /></td>}
       <td className="small">{t('source_' + d.source)}{d.chat ? ` · ${d.chat}` : ''}</td>
       <td className="small">{fmtDate(d.received_at, true)}</td>
-      <td><TierBadge tier={d.needs_review ? 'low' : d.tier} status={d.status} />{view === 'rejected' && <button className="link" onClick={(e) => { e.stopPropagation(); acts.rescue(d.id) }}>{t('rescue')}</button>}</td>
+      <td><TierBadge tier={d.needs_review ? 'low' : d.tier} status={d.status} />{view === 'rejected' && <button className="link" title={t('rescue')} onClick={(e) => { e.stopPropagation(); acts.rescue(d.id) }}>{t('rescue_short')}</button>}</td>
     </tr>
   )
 })
@@ -400,11 +406,13 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const startDrag = (e: React.DragEvent, ids: number[], folderIds: number[]) => {
     e.dataTransfer.setData(DND, JSON.stringify({ type: 'docs', ids, folders: folderIds }))
     e.dataTransfer.setData(DND_DOCS, '') // readable during the drag (data is not): lets Trash light up for documents only
+    if (view !== 'active') e.dataTransfer.setData(DND_LOCKED, '') // out of Trash / Rejected: into folders only
     // documents are only ever moved (to a folder, out of folders, to the trash): with every effect allowed the browser
     // showed the "copy" cursor for a moment between two folders
     e.dataTransfer.effectAllowed = 'move'
-    // while documents are dragged the Trash tab has a larger drop area (styles: body.dragging-docs)
-    document.body.classList.add('dragging-docs')
+    // while documents are dragged the Trash tab has a larger drop area (styles: body.dragging-docs); not when it
+    // does not take them
+    if (view === 'active') document.body.classList.add('dragging-docs')
     const end = () => { document.body.classList.remove('dragging-docs'); window.removeEventListener('dragend', end, true); window.removeEventListener('drop', end, true) }
     window.addEventListener('dragend', end, true)
     window.addEventListener('drop', end, true)
@@ -555,7 +563,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
             <button onClick={() => bulk('reprocess')} title={t('reprocess')}><RefreshCw size={16} /> <span>{t('sel_reprocess')}</span></button>
             <button className="danger" onClick={() => bulk('trash')}><Trash2 size={16} /> <span>{t('to_trash')}</span></button>
           </>}
-          {view === 'rejected' && sel.size > 0 && <button onClick={rescueSelected}><LifeBuoy size={16} /> <span>{t('rescue')}</span></button>}
+          {view === 'rejected' && sel.size > 0 && <button title={t('rescue')} onClick={rescueSelected}><LifeBuoy size={16} /> <span><span className="lbl-wide">{t('rescue')}</span><span className="lbl-narrow">{t('rescue_short')}</span></span></button>}
           {view === 'trash' && sel.size > 0 && <button onClick={() => bulk('restore')}><ArchiveRestore size={16} /> <span>{t('restore')}</span></button>}
           {(view === 'trash' || view === 'rejected') && sel.size > 0 && user.role === 'admin' && <button className="danger" onClick={() => purge([...sel])}><Trash2 size={16} /> <span>{t('purge')}</span></button>}
         </div>
@@ -626,7 +634,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
       ) : (
         <table className="list docs-list">
           <thead><tr><th style={{ width: 30 }}><input type="checkbox" checked={sel.size === items.length && items.length > 0} onChange={(e) => setSel(e.target.checked ? new Set(items.map((d) => d.id)) : new Set())} /></th>
-            <th>{t('title')}</th><th>{t('folder')}</th><th>{t('tags')}</th><th>{t('source')}</th><th>{t('received')}</th><th>{t('status')}</th></tr></thead>
+            <th>{t('title')}</th><th>{t('folder')}</th>{view === 'active' && <th>{t('tags')}</th>}<th>{t('source')}</th><th>{t('received')}</th><th>{t('status')}</th></tr></thead>
           <tbody>
             {subfolders.map((f) => <FolderRow key={'f' + f.id} f={f} kids={kidCount.get(f.id) || 0} selected={fSel.has(f.id)} over={dropOver === f.id} acts={folderActs} />)}
             {upVisible.map((u) => <UploadRow key={u.id} {...upProps(u)} />)}

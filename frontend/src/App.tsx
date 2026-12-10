@@ -4,7 +4,7 @@ import { api, setUnauthHandler, User } from './api'
 import { Lang, LangCtx, makeT, useT } from './i18n'
 import { StoreProvider, useStore } from './store'
 import Login, { ChangePassword } from './pages/Login'
-import Sidebar, { DND, DND_DOCS } from './components/Sidebar'
+import Sidebar, { DND, DND_DOCS, DND_LOCKED } from './components/Sidebar'
 import { VERSION } from './version'
 import DocumentsPage from './pages/Documents'
 import DocumentView from './pages/DocumentView'
@@ -51,7 +51,8 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   // documents dragged from the list onto the Trash tab go to the trash (no other tab takes drops)
   // Enter and over must both accept the drag, also when they come from the tab's icon or label: an unaccepted
   // dragenter shows the "no drop" cursor for a moment (the flicker). Leaving into the tab's own parts is not leaving.
-  const isDocDrag = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes(DND_DOCS)
+  // not documents dragged out of Trash or Rejected (they only go into folders)
+  const isDocDrag = (e: React.DragEvent) => { const ty = Array.from(e.dataTransfer.types); return ty.includes(DND_DOCS) && !ty.includes(DND_LOCKED) }
   const dropOff = (e: React.DragEvent) => (e.currentTarget as HTMLElement).classList.remove('drop')
   const accept = (e: React.DragEvent) => {
     if (!isDocDrag(e)) return

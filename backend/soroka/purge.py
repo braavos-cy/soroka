@@ -4,6 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session as DB
 
 from . import models as m
+from .db import lock_originals
 from .storage import storage
 
 
@@ -29,6 +30,10 @@ def purge(db: DB, *docs: m.Document) -> None:
     for d in docs:
         db.delete(d)
     db.flush()
+    # an upload of the same file at this moment either finished first (its row is counted below) or waits until this
+    # purge is committed (and then stores the file again)
+    files = db.query(m.FileOriginal.sha256).filter(m.FileOriginal.id.in_(file_ids or [-1])).all()
+    lock_originals(db, (sha for (sha,) in files))
     for fid in file_ids:
         fo = db.get(m.FileOriginal, fid)
         if fo is None or db.query(m.Page).filter_by(file_original_id=fid).count():

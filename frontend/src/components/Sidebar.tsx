@@ -10,6 +10,9 @@ import { randomTagColor } from './Pickers'
 
 export const DND = 'application/x-soroka'
 export const DND_DOCS = 'application/x-soroka-docs' // marks a drag of documents (vs. a folder)
+// marks documents dragged out of Trash or Rejected (types are readable during the drag, data is not): the Trash tab
+// does not take them; dropped on a folder they are restored / rescued into it
+export const DND_LOCKED = 'application/x-soroka-locked'
 
 /** Inline text input used for creating / renaming in place. Enter or blur commits, Escape cancels. */
 function InlineEdit({ value, onCommit, onCancel, maxLength = 300 }: { value: string; onCommit: (v: string) => void; onCancel: () => void; maxLength?: number }) {

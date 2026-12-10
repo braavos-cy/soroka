@@ -34,7 +34,7 @@ async def ingest_files(request: Request, files: list[UploadFile] | None = File(N
         # users may not impersonate bot sources; extension uses platform=email
         if md.platform not in ("upload", "email", "import"):
             md.platform = "upload"
-        # §4.3: only bot mentions, private forwards and rescue force-save; uploads are classified like any
+        # §4.3: only bot mentions and private forwards force-save; uploads are classified like any
         # other item (a photo of a wall goes to Rejected, from where any user can rescue it)
         md.forced = False
         if md.priority not in ("high", "low"):

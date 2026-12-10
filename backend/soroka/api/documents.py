@@ -339,6 +339,32 @@ def _get_doc(db: DB, doc_id: int) -> m.Document:
     return d
 
 
+def read_only(d: m.Document) -> bool:
+    """Trashed and rejected documents are only looked at (and restored / rescued, downloaded, deleted for good): no
+    title, folder, tag or page edits. An edit there was never applied: its page job found the document halted and
+    left the page stopped, and a restore did not pick it up."""
+    return d.trashed_at is not None or d.status == "rejected"
+
+
+def _check_editable(d: m.Document) -> None:
+    if read_only(d):
+        raise HTTPException(409, "document_read_only")
+
+
+def _check_page_editable(db: DB, pg: m.Page) -> None:
+    """A page is edited through its documents: refused when every document holding it is trashed or rejected."""
+    docs = _docs_with_page(db, pg.id)
+    if docs and all(read_only(d) for d in docs):
+        raise HTTPException(409, "document_read_only")
+
+
+def _reprocessable(d: m.Document) -> bool:
+    """Reprocess is for live documents. A rejected one kept its rejection record while it was processed again: once
+    accepted it was deleted for good when that record expired (rescue is the way out of Rejected). An infected one
+    lost its mark when the scan could not run (scanner down or switched off) and its file became downloadable."""
+    return not read_only(d) and d.status != "infected"
+
+
 @router.get("/documents/{doc_id}")
 def get_document(doc_id: int, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     d = _get_doc(db, doc_id)
@@ -384,6 +410,7 @@ class DocPatch(BaseModel):
 def update_document(doc_id: int, body: DocPatch, request: Request, p: Principal = Depends(ui_user),
                     db: DB = Depends(get_db)):
     d = _get_doc(db, doc_id)
+    _check_editable(d)
     if body.title is not None:
         d.title = body.title.strip()[:500]
     if body.folder_id is not None:
@@ -439,13 +466,35 @@ def bulk(body: BulkIn, request: Request, p: Principal = Depends(ui_user), db: DB
     if folder_ids and body.action in ("tag_add", "tag_remove"):  # the folders themselves, not their documents
         tag_folders(db, folder_ids, list(dict.fromkeys(body.tag_ids)), body.action == "tag_add")
     docs = db.query(m.Document).filter(m.Document.id.in_(ids or [-1])).all()
+    if body.action in ("tag_add", "tag_remove"):  # trashed and rejected documents are not edited
+        docs = [d for d in docs if not read_only(d)]
+    if body.action == "trash":  # Rejected is left by rescue (or deleted for good), never into the trash
+        docs = [d for d in docs if d.status != "rejected" or d.trashed_at is not None]
     if body.action == "move":
         if not body.unfile and (body.folder_id is None or db.get(m.Folder, body.folder_id) is None):
             raise HTTPException(400, "folder_required")
         if folder_ids:  # "Not in folders" for a folder: the top level
             move_folders(db, p, client_ip(request), folder_ids, None if body.unfile else body.folder_id)
+        # dragged out of Trash or Rejected into a folder: a trashed document is restored there, a rejected one
+        # rescued there
+        restored = [d for d in docs if d.trashed_at is not None]
+        rescued = [d for d in docs if d.trashed_at is None and d.status == "rejected"]
         for d in docs:
             d.folder_id = None if body.unfile else body.folder_id
+        if restored or rescued:
+            for d in restored:
+                d.trashed_at = None
+            redo = {d.id: _rescue(db, d, p) for d in rescued}
+            if restored:
+                audit(db, p, "documents_restored", ",".join(str(d.id) for d in restored), client_ip(request))
+            if rescued:
+                audit(db, p, "documents_rescued", ",".join(str(d.id) for d in rescued), client_ip(request))
+            db.commit()
+            for d in restored:  # continue where it stopped: finished pages are kept
+                resume_processing(db, d)
+            for i, pages in redo.items():
+                _enqueue_rescue(i, pages)
+            return {"ok": True, "count": len(docs)}
     elif body.action in ("tag_add", "tag_remove"):
         # looked up once for the whole selection (it was two queries per document and tag)
         tag_ids = list(dict.fromkeys(body.tag_ids))
@@ -475,12 +524,13 @@ def bulk(body: BulkIn, request: Request, p: Principal = Depends(ui_user), db: DB
         db.commit()
         for d in restored:  # continue where it stopped: finished pages are kept
             resume_processing(db, d)
-    elif body.action == "reprocess":  # re-run the automatic stages of every selected document (not in the trash)
-        jobs = [j for d in docs if d.trashed_at is None for j in _mark_reprocess(db, d)]
+    elif body.action == "reprocess":  # re-run the automatic stages of every selected live document
+        docs = [d for d in docs if _reprocessable(d)]
+        jobs = [j for d in docs for j in _mark_reprocess(db, d)]
         db.commit()
         # a few documents right away; a large selection goes to the backlog, so live uploads and edits come first
         _enqueue_reprocess(jobs, "default" if len(jobs) <= 20 else "low")
-        return {"ok": True, "count": sum(1 for d in docs if d.trashed_at is None)}
+        return {"ok": True, "count": len(docs)}
     elif body.action == "rescue":  # Rejected: the selection saved as documents, in one request
         docs = [d for d in docs if d.status == "rejected"]
         redo = {d.id: _rescue(db, d, p) for d in docs}
@@ -520,8 +570,9 @@ def _rescue(db: DB, d: m.Document, p: Principal) -> list[int]:
     start."""
     from ..pipeline.runner import worst  # lazy, like stop_processing: keeps OpenCV out of API startup
     db.query(m.RejectedItem).filter_by(document_id=d.id).delete()
-    if d.ingest_event:
-        d.ingest_event.forced, d.ingest_event.force_reason = True, "rescue"
+    # the pages are set to "document" by hand below, which keeps them past the classifier and rejection. The ingest
+    # event is not marked forced: it is shared by every file of the upload or message, and marking it force-saved
+    # every sibling as well (none of them could be rejected any more)
     redo = []
     for pid in current_page_ids(db, d):
         pg = db.get(m.Page, pid)
@@ -554,6 +605,8 @@ def _enqueue_rescue(doc_id: int, redo: list[int]) -> None:
 def reprocess(doc_id: int, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     """Re-run automatic stages for all pages; manual corrections are kept."""
     d = _get_doc(db, doc_id)
+    if not _reprocessable(d):
+        raise HTTPException(409, "document_infected" if d.status == "infected" else "document_read_only")
     jobs = _mark_reprocess(db, d)
     db.commit()
     _enqueue_reprocess(jobs, "default")
@@ -984,6 +1037,7 @@ class EditIn(BaseModel):
 def edit_page(page_id: int, body: EditIn, request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     """Change one stage in the recipe; downstream automatic stages re-run, manual ones are kept."""
     pg = _get_page(db, page_id)
+    _check_page_editable(db, pg)
     if pg.kind != "image" and body.stage not in ("ocr",):
         raise HTTPException(400, "not_editable_for_text_page")
     rec = db.get(m.Recipe, pg.current_recipe_id) if pg.current_recipe_id else None
@@ -1042,6 +1096,7 @@ class GotoIn(BaseModel):
 def goto_recipe(page_id: int, body: GotoIn, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     """Undo/redo: move the current pointer to another recipe version and re-render."""
     pg = _get_page(db, page_id)
+    _check_page_editable(db, pg)
     r = db.query(m.Recipe).filter_by(page_id=pg.id, version=body.version).one_or_none()
     if r is None:
         raise HTTPException(404)
@@ -1057,6 +1112,7 @@ def goto_recipe(page_id: int, body: GotoIn, p: Principal = Depends(ui_user), db:
 def reset_page(page_id: int, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     """Reset to automatic: new recipe version with every stage automatic."""
     pg = _get_page(db, page_id)
+    _check_page_editable(db, pg)
     add_version(db, pg, default_recipe(), p.user_id, "reset_all")
     pg.status = "queued"
     db.commit()
@@ -1071,6 +1127,7 @@ class ReviewIn(BaseModel):
 @router.post("/pages/{page_id}/review")
 def review_page(page_id: int, body: ReviewIn, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     pg = _get_page(db, page_id)
+    _check_page_editable(db, pg)
     pg.reviewed = body.action == "accept"
     for stage, st in (pg.stages or {}).items():
         if st.get("tier") in ("low", "medium") and pg.reviewed:
