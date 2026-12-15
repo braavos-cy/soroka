@@ -10,6 +10,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 from . import appsettings
+from .audit import audit
 from . import models as m
 from .api.uploads import cleanup_stale as cleanup_stale_uploads
 from .config import settings
@@ -50,13 +51,13 @@ def retention(db) -> None:
     old = db.query(m.Document).filter(m.Document.trashed_at < now() - timedelta(days=trash_days)).all()
     purge(db, *old)  # in one pass (processing stopped and shared pages looked up once for all)
     for d in old:
-        db.add(m.AuditLog(action="trash_auto_purged", target=str(d.id)))
+        audit(db, None, "trash_auto_purged", d.id)
     # only documents that are still rejected: a record left on one that was accepted since must not delete it
     expired = db.query(m.Document).join(m.RejectedItem, m.RejectedItem.document_id == m.Document.id) \
         .filter(m.RejectedItem.expires_at < now(), m.Document.status == "rejected").all()
     purge(db, *expired)
     for d in expired:
-        db.add(m.AuditLog(action="rejected_expired", target=str(d.id)))
+        audit(db, None, "rejected_expired", d.id)
     db.commit()
     # storage-pressure rule: oldest rejected first, but never younger than the minimum retention
     max_bytes = appsettings.get(db, "rejected_max_mb") * 1024 * 1024
@@ -75,13 +76,13 @@ def retention(db) -> None:
             db.delete(r)
         elif d:
             purge(db, d)
-            db.add(m.AuditLog(action="rejected_storage_pressure", target=str(r.document_id)))
+            audit(db, None, "rejected_storage_pressure", r.document_id)
         db.commit()
 
 
 def cleanup_tmp(max_age: float = 24 * 3600) -> int:
-    """Zip and PDF downloads are written to DATA_DIR/tmp and deleted once sent; this removes any left behind (an API
-    restart, a download broken off)."""
+    """PDF downloads are written to DATA_DIR/tmp and deleted once sent (zips are streamed, never written); this
+    removes any left behind (an API restart, a download broken off)."""
     n, cutoff = 0, time.time() - max_age
     for f in (Path(settings().data_dir) / "tmp").glob("*"):
         try:
@@ -180,7 +181,7 @@ def connector_health(db) -> None:
             send_alert(f"[Soroka] {acc.platform} connector: {status}",
                        f"The {acc.platform} connector is {status}.\n{acc.status_detail}\n"
                        "If the account was logged out or banned, re-link it in Admin -> Connectors.")
-            db.add(m.AuditLog(action="connector_alert", target=acc.platform, details={"status": status}))
+            audit(db, None, "connector_alert", acc.platform, status=status)
             acc.alerted_at = now()
         elif not bad:
             acc.alerted_at = None

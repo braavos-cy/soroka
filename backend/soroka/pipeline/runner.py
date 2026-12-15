@@ -19,6 +19,7 @@ import numpy as np
 from sqlalchemy import text as sa_text
 
 from .. import appsettings
+from ..audit import audit
 from .. import models as m
 from ..config import settings
 from ..db import SessionLocal
@@ -937,13 +938,13 @@ def process_document(document_id: int) -> None:
                     # processed unscanned rather than failed: the file is no riskier than before scanning was set
                     # up. Raise StreamMaxLength in clamd.conf to scan files this big.
                     log.warning("document %s: %s not scanned, larger than the scanner accepts", doc.id, fo.filename)
-                    db.add(m.AuditLog(action="malware_scan_skipped", target=str(doc.id),
-                                      details={"file": fo.filename, "size": fo.size, "result": str(e)[:200]}))
+                    audit(db, None, "malware_scan_skipped", doc.id, file=fo.filename, size=fo.size,
+                          result=str(e)[:200])
                     db.commit()
                     hit = None
                 if hit:
                     doc.status, doc.status_detail = "infected", hit
-                    db.add(m.AuditLog(action="malware_detected", target=str(doc.id), details={"result": hit}))
+                    audit(db, None, "malware_detected", doc.id, result=hit)
                     db.commit()
                     return
             if doc.current_version_id is None:

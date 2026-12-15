@@ -216,7 +216,7 @@ def connector_logout(platform: str, request: Request, p: Principal = Depends(adm
         raise HTTPException(404)
     acc.pending_command = "logout"
     from .ingest import forget_chats
-    forget_chats(db, platform, "unlinked by admin", p.user_id)  # the account's chats go with it
+    forget_chats(db, platform, "unlinked by admin", p)  # the account's chats go with it
     audit(db, p, "connector_logout", platform, client_ip(request))
     db.commit()
     return {"ok": True}

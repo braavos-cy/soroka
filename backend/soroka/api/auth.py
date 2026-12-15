@@ -11,7 +11,7 @@ from ..db import get_db, now
 from ..deps import (COOKIE, Principal, _check_csrf, audit, client_ip, current, mfa_satisfied, session_partial,
                     ui_user)
 from ..jobs import redis
-from ..throttle import LoginThrottle
+from ..throttle import LoginThrottle, ip_limit
 from ..security import (check_password_policy, create_session, hash_password, new_recovery_codes,
                         new_token, new_totp_secret, sha256, totp_uri, use_recovery_code, verify_password,
                         verify_totp)
@@ -23,15 +23,6 @@ def user_out(u: m.User) -> dict:
     return {"id": u.id, "email": u.email, "name": u.name, "role": u.role, "is_active": u.is_active,
             "totp_enabled": u.totp_enabled, "ui_lang": u.ui_lang, "include_subfolders": u.include_subfolders, "must_change_password": u.must_change_password,
             "created_at": u.created_at, "last_login_at": u.last_login_at}
-
-
-def _ip_rate_limit(ip: str) -> None:
-    key = f"rl:login:{ip}"
-    n = redis().incr(key)
-    if n == 1:
-        redis().expire(key, 300)
-    if n > 30:
-        raise HTTPException(429, "too_many_attempts")
 
 
 def _check_locked(db: DB, u: m.User, ip: str, status: int = 423, detail: str = "account_locked") -> None:
@@ -76,7 +67,7 @@ class LoginIn(BaseModel):
 @router.post("/login")
 def login(body: LoginIn, request: Request, response: Response, db: DB = Depends(get_db)):
     ip = client_ip(request)
-    _ip_rate_limit(ip)
+    ip_limit(redis(), ip)
     email = body.email.strip().lower()
     throttle = _throttle(db)
     if throttle.wait(email, ip):
@@ -126,7 +117,7 @@ class CodeIn(BaseModel):
 @router.post("/totp/verify")
 def totp_verify(body: CodeIn, request: Request, s: m.Session = Depends(session_partial), db: DB = Depends(get_db)):
     _check_csrf(request)
-    _ip_rate_limit(client_ip(request))
+    ip_limit(redis(), client_ip(request))
     u = s.user
     _check_locked(db, u, client_ip(request))
     ok = (body.code and _totp_ok(u, body.code)) or \
@@ -215,7 +206,7 @@ class ReauthIn(BaseModel):
 def reauth(body: ReauthIn, request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     if p.session is None:
         raise HTTPException(403, "session_required")
-    _ip_rate_limit(client_ip(request))
+    ip_limit(redis(), client_ip(request))
     u = p.user
     _check_locked(db, u, client_ip(request))
     if not verify_password(u.password_hash, body.password):
@@ -269,7 +260,7 @@ def change_password(body: PasswordIn, request: Request, p: Principal = Depends(c
     if p.session is None:  # API tokens cannot change the password (and there is no session to keep)
         raise HTTPException(403, "session_required")
     # the current password is guessed no faster here than at the login (a session left open somewhere)
-    _ip_rate_limit(client_ip(request))
+    ip_limit(redis(), client_ip(request))
     _check_locked(db, p.user, client_ip(request))
     if not verify_password(p.user.password_hash, body.current_password):
         _failed_attempt(db, p.user)

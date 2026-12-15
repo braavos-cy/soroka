@@ -9,8 +9,22 @@ Wrong 2FA codes are not counted here: they lock the account itself (api/auth.py)
 takes the right password."""
 import hashlib
 
+from fastapi import HTTPException
+
+IP_ATTEMPTS = 30  # sign-ins, 2FA codes, re-authentications and password changes from one address ...
+IP_WINDOW = 300  # ... within this many seconds (counted from the first)
 ACCOUNT_CAP = 100  # wrong passwords for one e-mail from all addresses together ...
 ACCOUNT_WINDOW = 3600  # ... within this many seconds
+
+
+def ip_limit(r, ip: str) -> None:
+    """Every sign-in request counts, right or wrong: a flood from one address is turned away early."""
+    key = f"rl:login:{ip}"
+    n = r.incr(key)
+    if n == 1:
+        r.expire(key, IP_WINDOW)
+    if n > IP_ATTEMPTS:
+        raise HTTPException(429, "too_many_attempts")
 
 
 def _keys(email: str, ip: str) -> tuple[str, str]:

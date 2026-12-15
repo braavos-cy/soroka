@@ -150,14 +150,13 @@ class StatusIn(BaseModel):
     qr: str | None = None
 
 
-def forget_chats(db: DB, platform: str, reason: str, user_id: int | None = None) -> None:
+def forget_chats(db: DB, platform: str, reason: str, p: Principal | None = None) -> None:
     """The linked account is gone: drop its group list and its chat registrations. Caller commits."""
     db.query(m.SeenChat).filter_by(platform=platform).delete()
     names = [r.chat_name or r.chat_id for r in db.query(m.RegisteredChat).filter_by(platform=platform)]
     if names:
         db.query(m.RegisteredChat).filter_by(platform=platform).delete()
-        db.add(m.AuditLog(user_id=user_id, action="chats_unregistered", target=platform,
-                          details={"reason": reason, "chats": names[:100]}))
+        audit(db, p, "chats_unregistered", platform, reason=reason, chats=names[:100])
 
 
 @router.post("/connector/status")
@@ -180,8 +179,8 @@ def connector_status(body: StatusIn, p: Principal = Depends(connector), db: DB =
     # waiting for a scan and idle while nobody looks (unlinked) alternate whenever the admin page opens or closes:
     # not worth an audit entry each time
     if prev != body.status and {prev, body.status} != {"qr", "unlinked"}:
-        db.add(m.AuditLog(action="connector_status", target=body.platform,
-                          details={"from": prev, "to": body.status, "detail": body.detail[:500]}))
+        audit(db, None, "connector_status", body.platform, **{"from": prev, "to": body.status,
+                                                              "detail": body.detail[:500]})
         if body.status == "connected":
             acc.alerted_at = None
     cmd = acc.pending_command
@@ -238,12 +237,11 @@ def left_chat(body: LeftIn, p: Principal = Depends(connector), db: DB = Depends(
     details = {"platform": body.platform, "name": s.chat_name}
     if body.error:
         s.leave_requested_at = None
-        db.add(m.AuditLog(action="chat_leave_failed", target=body.chat_id,
-                          details={**details, "error": body.error[:500]}))
+        audit(db, None, "chat_leave_failed", body.chat_id, **details, error=body.error[:500])
     else:
         db.query(m.RegisteredChat).filter_by(platform=body.platform, chat_id=body.chat_id).delete()
         db.delete(s)
-        db.add(m.AuditLog(action="chat_left", target=body.chat_id, details=details))
+        audit(db, None, "chat_left", body.chat_id, **details)
     db.commit()
     return {"ok": True}
 
@@ -288,8 +286,7 @@ def private_activate(body: PrivateActivateIn, p: Principal = Depends(connector),
         reg = m.RegisteredChat(platform=body.platform, chat_id=body.chat_id, ctx_before=0, ctx_after=0)
         db.add(reg)
     reg.chat_name, reg.active = body.chat_name[:300], True
-    db.add(m.AuditLog(action="private_chat_activated", target=body.chat_id,
-                      details={"platform": body.platform, "chat_name": body.chat_name}))
+    audit(db, None, "private_chat_activated", body.chat_id, platform=body.platform, chat_name=body.chat_name)
     db.commit()
     return {"ok": True}
 
