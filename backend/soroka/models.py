@@ -100,7 +100,10 @@ class ConnectorAccount(Base):
     __tablename__ = "connector_account"
     id: Mapped[int] = mapped_column(primary_key=True)
     platform: Mapped[str] = mapped_column(String(20), unique=True)  # whatsapp | telegram
-    status: Mapped[str] = mapped_column(String(30), default="unknown")  # connected|qr|disconnected|logged_out
+    # as the connector last reported it: connected · qr (waiting for its QR code to be scanned) · unlinked (no account,
+    # nobody looking at the QR code) · disconnected (linked, connection lost; it reconnects) · logged_out (unlinked
+    # on the phone). Shown as offline when no report came for a while (offline()).
+    status: Mapped[str] = mapped_column(String(30), default="unknown")
     status_detail: Mapped[str] = mapped_column(Text, default="")
     self_id: Mapped[str] = mapped_column(String(200), default="")
     self_name: Mapped[str] = mapped_column(String(200), default="")
@@ -252,7 +255,11 @@ class Document(Base):
                                                         index=True)
     document_date: Mapped[datetime | None] = ts()
     received_at: Mapped[datetime] = ts(default=now, index=True)
-    # queued|processing|ready|error|rejected|infected
+    # queued: waiting to be split into pages · processing: pages being processed · ready: finished (a page or more
+    # may have failed: status_detail) · error: every page failed, or it could not be read at all · rejected: judged
+    # "not a document" (in Rejected, deleted when that expires) · infected: the malware scan found something (never
+    # processed or handed out) · stopped: trashed while processing (restore resumes it). In Trash is trashed_at,
+    # not a status: a trashed document keeps the status it had.
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
     status_detail: Mapped[str] = mapped_column(Text, default="")
     tier: Mapped[str | None] = mapped_column(String(10))  # high|medium|low
@@ -317,7 +324,9 @@ class Page(Base):
     height: Mapped[int] = mapped_column(Integer, default=0)
     current_recipe_id: Mapped[int | None] = mapped_column(Integer)
     rendered_recipe_id: Mapped[int | None] = mapped_column(Integer)
-    status: Mapped[str] = mapped_column(String(20), default="queued", index=True)  # queued|processing|ready|error
+    # queued|processing|ready|error, and: stopped (its documents were trashed or rejected mid-way; resumed with them)
+    # · excluded (marked "not a document" by hand before it finished: not processed further)
+    status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
     error: Mapped[str] = mapped_column(Text, default="")
     tier: Mapped[str | None] = mapped_column(String(10))
     reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
