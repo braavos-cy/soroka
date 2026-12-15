@@ -217,3 +217,32 @@ def test_a_split_that_keeps_dying_is_marked_failed(api):
         with SessionLocal() as db:
             assert requeue_lost_jobs(db) == 1
             assert db.get(m.Document, d).status == expected
+
+
+# ---------------------------------------------------------------- purge
+def test_purge_deletes_files_only_once_committed(api):
+    from soroka.purge import purge
+    from soroka.storage import storage
+
+    photo = document_photo(13)
+    [d] = api.upload([("purge.jpg", photo)])
+    [twin] = api.upload([("twin.jpg", photo)], combine=True)  # the same content in a second document
+    run_jobs()
+    with SessionLocal() as db:
+        doc = db.get(m.Document, d)
+        blob = db.get(m.FileOriginal, doc.source_file_ids[0]).blob_key
+        pages = [db.get(m.Page, p) for p in db.get(m.DocumentVersion, doc.current_version_id).page_ids]
+        renders = [p.render_key for p in pages]
+        purge(db, doc)
+        db.rollback()  # the deletion did not happen: every file is still there
+    assert all(storage().exists(k) for k in renders) and storage().exists(blob)
+    with SessionLocal() as db:
+        purge(db, db.get(m.Document, d))
+        db.commit()
+        assert db.get(m.Document, d) is None
+    assert not any(storage().exists(k) for k in renders)
+    assert storage().exists(blob)  # the other document still has this content
+    with SessionLocal() as db:
+        purge(db, db.get(m.Document, twin))
+        db.commit()
+    assert not storage().exists(blob)
