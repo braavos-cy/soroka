@@ -9,6 +9,7 @@ from .. import appsettings
 from .. import models as m
 from ..db import get_db, now
 from ..deps import Principal, audit, client_ip, ui_user
+from ..pipeline.control import stop_processing_many
 from ..search import index_document
 
 router = APIRouter(prefix="/api", tags=["organize"])
@@ -154,7 +155,6 @@ def delete_folders(db: DB, p: Principal, ip: str | None, fids: list[int]) -> int
             audit(db, p, "folder_deleted", f.id, ip, name=f.name, trashed=trashed_in[f.id])
     db.commit()
     if active:  # like any trashing: processing stops (restore resumes it)
-        from ..pipeline.runner import stop_processing_many  # lazy: keeps OpenCV out of API startup
         stop_processing_many(db, active)
     return len(active)
 

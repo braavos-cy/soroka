@@ -189,7 +189,7 @@ def _age(table: str, ids: list[int], **set_) -> None:
 
 def test_lost_jobs_are_queued_again(api):
     from soroka.jobs import redis
-    from soroka.pipeline.runner import requeue_lost_jobs
+    from soroka.pipeline.control import requeue_lost_jobs
 
     [d] = api.upload([("lost.jpg", document_photo(11))])
     redis().flushdb()  # the document's job is lost (Redis restarted before writing it to disk)
@@ -214,7 +214,7 @@ def test_lost_jobs_are_queued_again(api):
 
 def test_a_split_that_keeps_dying_is_marked_failed(api):
     from soroka.jobs import redis
-    from soroka.pipeline.runner import requeue_lost_jobs
+    from soroka.pipeline.control import requeue_lost_jobs
 
     [d] = api.upload([("crash.jpg", document_photo(12))])
     for expected in ("processing", "error"):

@@ -24,6 +24,7 @@ from ..db import SessionLocal, contains_pattern, get_db, now
 from ..deps import Principal, admin_reauth, audit, client_ip, ui_user
 from ..jobs import enqueue_document, enqueue_finalize, enqueue_page
 from ..pdfout import has_pdf, write_pdf
+from ..pipeline.control import reject, resume_processing, stop_page, stop_processing_many, worst
 from ..pipeline.recipe import add_version, apply_edit, default_recipe, lock_page, normalize
 from ..search import (HIT_PARTS, build_tsquery, current_page_ids, exact_filters, exact_hit_filter, headlines_by_part,
                       index_document, locate_hits, merge_hits, phrase_match, rank, split_hits)
@@ -444,18 +445,7 @@ class BulkIn(BaseModel):
 
 
 def stop_processing(db: DB, *docs: m.Document) -> None:
-    from ..pipeline.runner import stop_processing_many  # lazy, like _reject: keeps OpenCV out of API startup
     stop_processing_many(db, list(docs))
-
-
-def stop_page_processing(db: DB, pg: m.Page) -> None:
-    from ..pipeline.runner import stop_page
-    stop_page(db, pg)
-
-
-def resume_processing(db: DB, d: m.Document) -> None:
-    from ..pipeline.runner import resume_processing as _resume
-    _resume(db, d)
 
 
 @router.post("/documents/bulk")
@@ -573,7 +563,6 @@ def _rescue(db: DB, d: m.Document, p: Principal) -> list[int]:
     changes (re-running such pages took seconds each, minutes for a selection). Pages the classifier stopped at
     the gate (sure it is not a document: nothing else was done), stopped or failed mid-way are processed from the
     start."""
-    from ..pipeline.runner import worst  # lazy, like stop_processing: keeps OpenCV out of API startup
     db.query(m.RejectedItem).filter_by(document_id=d.id).delete()
     # the pages are set to "document" by hand below, which keeps them past the classifier and rejection. The ingest
     # event is not marked forced: it is shared by every file of the upload or message, and marking it force-saved
@@ -1087,7 +1076,7 @@ def edit_page(page_id: int, body: EditIn, request: Request, p: Principal = Depen
         # a single-page document goes to Rejected
         db.commit()
         _apply_acceptance(db, pg, "non_document", p)
-        stop_page_processing(db, pg)
+        stop_page(db, pg)
         for d in _docs_with_page(db, pg.id):
             enqueue_finalize(d.id, "default")  # this may have been the last page the document waited for
         return {"ok": True, "warnings": warnings}
@@ -1105,8 +1094,7 @@ def _apply_acceptance(db: DB, pg: m.Page, value: str, p: Principal) -> None:
             db.query(m.RejectedItem).filter_by(document_id=d.id).delete()
             d.status = "processing"
         elif value == "non_document" and len(current_page_ids(db, d)) == 1:
-            from ..pipeline.runner import _reject
-            _reject(db, d, "marked_non_document")
+            reject(db, d, "marked_non_document")
             stop_processing(db, d)
         # several pages: the page stays (marked, not processed); removing pages comes later
     db.commit()

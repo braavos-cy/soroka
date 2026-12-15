@@ -16,7 +16,7 @@ from .config import settings
 from .formats import MAX_FILE_SIZE
 from .db import SessionLocal, now
 from .ingest import InFile, IngestMeta, IngestRejected, ensure_folder_path, ingest
-from .pipeline.runner import fail_orphaned_pages, requeue_lost_jobs
+from .pipeline.control import fail_orphaned_pages, requeue_lost_jobs
 from .purge import purge
 from .search import prune_vocabulary
 from .storage import storage

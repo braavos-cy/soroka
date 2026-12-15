@@ -2,7 +2,7 @@
 
 Jobs are queued after the database change they belong to is committed. Queuing that fails (Redis down or
 restarting) is logged, not raised: the change stands, and the scheduler queues work that has no job again
-(pipeline.runner.requeue_lost_jobs). Raising answered the request with an error although the upload or edit had
+(pipeline.control.requeue_lost_jobs). Raising answered the request with an error although the upload or edit had
 been saved, and nothing ever ran it."""
 import logging
 
@@ -45,7 +45,7 @@ def enqueue_page(page_id: int, from_stage: str = "quality", priority: str = "def
 
 
 def enqueue_finalize(document_id: int, priority: str = "default") -> None:
-    _enqueue(priority, "soroka.pipeline.runner.finalize_document", document_id)
+    _enqueue(priority, "soroka.pipeline.control.finalize_document", document_id)
 
 
 def queue_lengths() -> dict[str, int]:

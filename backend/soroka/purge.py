@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session as DB
 
 from . import models as m
 from .db import SessionLocal, lock_originals
+from .pipeline.control import stop_processing_many
 from .storage import storage
 
 log = logging.getLogger("soroka.purge")
@@ -27,7 +28,6 @@ def purge(db: DB, *docs: m.Document) -> None:
     docs = tuple(d for d in docs if d is not None)
     if not docs:
         return
-    from .pipeline.runner import stop_processing_many  # lazy: keeps OpenCV out of the API's startup
     stop_processing_many(db, list(docs))  # no job keeps working on pages that are about to disappear
     files = db.info.setdefault(_PENDING, {"prefixes": [], "keys": [], "blobs": {}})
     doc_ids = [d.id for d in docs]
