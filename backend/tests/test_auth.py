@@ -262,3 +262,7 @@ def test_token_scopes():
     full = deps.Principal(user=u, token=m.ApiToken(scopes=["full"]))
     assert deps.ui_user(full) is full
     assert _status(deps.admin, full) == (403, "admin_only")
+
+
+def test_logout_needs_the_csrf_header():
+    assert _status(auth.logout, _request(), Response(), FakeDB()) == (403, "csrf")

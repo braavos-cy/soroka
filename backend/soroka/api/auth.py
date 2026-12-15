@@ -234,6 +234,7 @@ def reauth(body: ReauthIn, request: Request, p: Principal = Depends(ui_user), db
 
 @router.post("/logout")
 def logout(request: Request, response: Response, db: DB = Depends(get_db)):
+    _check_csrf(request)  # like every other state change made with the cookie
     tok = request.cookies.get(COOKIE)
     if tok:
         s = db.get(m.Session, sha256(tok))

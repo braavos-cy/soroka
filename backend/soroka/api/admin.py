@@ -87,6 +87,9 @@ def update_user(uid: int, body: UserPatch, request: Request, p: Principal = Depe
     if body.reset_2fa:
         u.totp_enabled, u.totp_secret, u.recovery_codes = False, None, []
         db.query(m.Session).filter_by(user_id=u.id).delete()
+        # a 2FA reset is mostly a lost or stolen phone: an API token made from that account (a full one skips 2FA)
+        # must not outlive it
+        revoke_tokens(db, u.id)
         changes["reset_2fa"] = True
     if body.password:
         if err := check_password_policy(body.password, u.email):
