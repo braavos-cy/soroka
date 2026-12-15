@@ -22,6 +22,11 @@ def test_new_database_is_set_up_by_migrations():
     assert version == alembic("heads").stdout.split()[0]
     assert "accepted_at" in cols
     assert alembic("upgrade", "head").returncode == 0  # and again: nothing to do
+    # an existing install: the latest migrations from the schema before them (the folder flag still there)
+    r = alembic("downgrade", "0019")
+    assert r.returncode == 0, r.stderr[-2000:]
+    r = alembic("upgrade", "head")
+    assert r.returncode == 0, r.stderr[-2000:]
 
 
 # ---------------------------------------------------------------- reprocess vs. classifier vs. retention

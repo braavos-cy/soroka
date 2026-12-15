@@ -214,7 +214,6 @@ class Folder(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("folder.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(300))
-    is_system: Mapped[bool] = mapped_column(Boolean, default=False)  # legacy (Inbox), unused
     created_at: Mapped[datetime] = ts(default=now)
     # the constraint ignores parent_id NULL: top-level names get their own unique index
     __table_args__ = (UniqueConstraint("parent_id", "name"),

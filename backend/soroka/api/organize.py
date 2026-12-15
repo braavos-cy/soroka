@@ -29,7 +29,7 @@ def list_folders(p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     tags: dict[int, list[int]] = {}
     for fid, tid in db.query(m.FolderTag.folder_id, m.FolderTag.tag_id).order_by(m.FolderTag.tag_id).all():
         tags.setdefault(fid, []).append(tid)
-    return [{"id": f.id, "parent_id": f.parent_id, "name": f.name, "is_system": f.is_system,
+    return [{"id": f.id, "parent_id": f.parent_id, "name": f.name,
              "count": counts.get(f.id, 0), "tags": tags.get(f.id, [])}
             for f in db.query(m.Folder).order_by(m.Folder.name).all()]
 
@@ -86,12 +86,8 @@ def update_folder(fid: int, body: FolderPatch, request: Request, p: Principal = 
     if f is None:
         raise HTTPException(404)
     if body.name is not None:
-        if f.is_system:
-            raise HTTPException(400, "system_folder")
         f.name = body.name.strip()[:300] or f.name
     if body.move:
-        if f.is_system:
-            raise HTTPException(400, "system_folder")
         if body.parent_id is not None and body.parent_id in subtree_ids(db, fid):
             raise HTTPException(400, "cycle")
         f.parent_id = body.parent_id
@@ -110,8 +106,6 @@ def delete_folder(fid: int, request: Request, confirm: bool = False, p: Principa
     f = db.get(m.Folder, fid)
     if f is None:
         raise HTTPException(404)
-    if f.is_system:
-        raise HTTPException(400, "system_folder")
     ids = subtree_ids(db, fid)
     if not confirm:
         # what the folder list counts: rejected documents are not in it (and are not trashed with the folder)
@@ -128,8 +122,6 @@ def delete_folders(db: DB, p: Principal, ip: str | None, fids: list[int]) -> int
     Rejected ones stay in Rejected, without the folder: Rejected is left by rescue or deletion, never into the Trash
     (trashed as well, they were rejected and trashed at once). Commits. Returns how many documents were trashed."""
     folders = db.query(m.Folder).filter(m.Folder.id.in_(fids or [-1])).all()
-    if any(f.is_system for f in folders):
-        raise HTTPException(400, "system_folder")
     trees = {f.id: set(subtree_ids(db, f.id)) for f in folders}
     ids = set().union(*trees.values()) if trees else set()
     docs = db.query(m.Document).filter(m.Document.folder_id.in_(ids or [-1])).all()
@@ -156,8 +148,6 @@ def delete_folders(db: DB, p: Principal, ip: str | None, fids: list[int]) -> int
 def move_folders(db: DB, p: Principal, ip: str | None, fids: list[int], parent_id: int | None) -> None:
     """Moves the folders under `parent_id` (None = top level). Caller commits."""
     for f in db.query(m.Folder).filter(m.Folder.id.in_(fids or [-1])).all():
-        if f.is_system:
-            raise HTTPException(400, "system_folder")
         if parent_id is not None and parent_id in subtree_ids(db, f.id):
             raise HTTPException(400, "cycle")
         if db.query(m.Folder).filter(m.Folder.parent_id.is_(None) if parent_id is None else m.Folder.parent_id == parent_id,
