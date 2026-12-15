@@ -183,6 +183,10 @@ class IngestEvent(Base):
     reaction: Mapped[str | None] = mapped_column(String(16))
     reaction_at: Mapped[datetime | None] = ts()
     reaction_sent_at: Mapped[datetime | None] = ts()
+    # the names are those of migration 0020
+    __table_args__ = (Index("ix_ingest_event_platform_chat_id", "platform", "chat_id"),
+                      Index("ix_ingest_event_reaction_pending", "platform",
+                            postgresql_where=text("reaction IS NOT NULL AND reaction_sent_at IS NULL")))
 
 
 # file type of an original file: its extension in lower case (jpeg = jpg, tif = tiff), or "" when it has none
@@ -193,7 +197,7 @@ FILE_EXT_SQL = f"CASE {_EXT_RAW} WHEN 'jpeg' THEN 'jpg' WHEN 'tif' THEN 'tiff' E
 class FileOriginal(Base):
     __tablename__ = "file_original"
     id: Mapped[int] = mapped_column(primary_key=True)
-    ingest_event_id: Mapped[int | None] = mapped_column(ForeignKey("ingest_event.id", ondelete="SET NULL"))
+    ingest_event_id: Mapped[int | None] = mapped_column(ForeignKey("ingest_event.id", ondelete="SET NULL"), index=True)
     blob_key: Mapped[str] = mapped_column(String(300))
     sha256: Mapped[str] = mapped_column(String(64), index=True)
     mime: Mapped[str] = mapped_column(String(200))
@@ -244,7 +248,8 @@ class Document(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(500), default="")
     folder_id: Mapped[int | None] = mapped_column(ForeignKey("folder.id", ondelete="SET NULL"), index=True)  # NULL = no folder
-    ingest_event_id: Mapped[int | None] = mapped_column(ForeignKey("ingest_event.id", ondelete="SET NULL"))
+    ingest_event_id: Mapped[int | None] = mapped_column(ForeignKey("ingest_event.id", ondelete="SET NULL"),
+                                                        index=True)
     document_date: Mapped[datetime | None] = ts()
     received_at: Mapped[datetime] = ts(default=now, index=True)
     # queued|processing|ready|error|rejected|infected

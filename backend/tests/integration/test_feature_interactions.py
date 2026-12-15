@@ -286,3 +286,10 @@ def test_an_edit_during_a_page_run_neither_waits_nor_fails(api, monkeypatch):
     assert page["status"] == "ready" and page["recipe"]["orientation"] == {"angle": 90, "manual": True}
     versions = [h["version"] for h in page["history"]]
     assert versions == sorted(set(versions))
+
+
+def test_lookup_indexes_exist():
+    with engine.connect() as c:
+        names = {r[0] for r in c.execute(text("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"))}
+    assert {"ix_document_ingest_event_id", "ix_file_original_ingest_event_id", "ix_ingest_event_platform_chat_id",
+            "ix_ingest_event_reaction_pending"} <= names
