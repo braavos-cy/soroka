@@ -113,7 +113,7 @@ def watch_import_dir(db) -> None:
             fid = ensure_folder_path(db, None, ["Import", *rel.parts[:-1]])
             db.commit()
             ingest(db, IngestMeta(platform="import", folder_id=fid, priority="low", forced=True,
-                                  extra={"import_path": str(rel)}), [InFile(path.name, path.read_bytes())])
+                                  extra={"import_path": str(rel)}), [InFile(path.name, path=str(path))])
         except IngestRejected as e:
             db.rollback()
             log.info("import skipped (%s): %s", e, rel)

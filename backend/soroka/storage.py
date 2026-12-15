@@ -74,6 +74,34 @@ class LocalStorage:
             self.put(key, data)
         return key, sha
 
+    def put_original_chunks(self, chunks, sha: str) -> str:
+        """put_original for content given in pieces whose hash is already known (InFile): written a piece at a
+        time, never whole in memory; checked against `sha` (a file that changed since it was hashed is refused)."""
+        key = f"originals/{sha[:2]}/{sha}"
+        if self.exists(key):
+            for _ in chunks:  # nothing to write; the generator is finished so its file is closed
+                pass
+            return key
+        p = self.path(key)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
+        h = hashlib.sha256()
+        try:
+            with os.fdopen(fd, "wb") as f:
+                for c in chunks:
+                    h.update(c)
+                    f.write(c)
+            if h.hexdigest() != sha:
+                raise ValueError("content changed while it was stored")
+            os.replace(tmp, p)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+            raise
+        return key
+
     def disk_free_bytes(self) -> int:
         return shutil.disk_usage(self.root).free
 

@@ -1,12 +1,15 @@
 """Common ingestion (requirements §3.1): every incoming item becomes an ingest_event + documents."""
+import contextlib
 import hashlib
 import io
 import os
 import re
 import zipfile
 import zlib
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import BinaryIO
 from urllib.parse import unquote
 
 from sqlalchemy import text
@@ -22,7 +25,10 @@ from .storage import storage
 
 BOT_PLATFORMS = m.BOT_PLATFORMS
 MAX_ZIP_FILES = 20000
-MAX_ZIP_TOTAL = 1024 ** 3  # unpacked size of one zip (held in memory while it is stored)
+MAX_ZIP_TOTAL = 1024 ** 3  # unpacked size of one zip
+CHUNK = 1 << 20
+# what reading a damaged zip entry raises (bad CRC, broken deflate stream, a compression zipfile cannot read)
+_ZIP_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError)
 _PCT = re.compile(r"%[0-9A-Fa-f]{2}")
 
 
@@ -47,11 +53,72 @@ def with_extension(title: str, filename: str) -> str:
     return title
 
 
-@dataclass
 class InFile:
-    filename: str
-    data: bytes
-    too_large: bool = False  # over MAX_FILE_SIZE: refused without its bytes ever being read (data is empty)
+    """A received file, read only when needed and a piece at a time: its bytes (small files, tests), a file on disk
+    (a finished upload session, the import directory), an open upload (spooled to disk by the web server) or an
+    entry of a zip. Files used to be held whole in memory, a zip with everything unpacked from it (up to 1 GB): a
+    few large uploads at once could take the API's whole memory."""
+
+    def __init__(self, filename: str, data: bytes | None = None, too_large: bool = False, path: str | None = None,
+                 fileobj: BinaryIO | None = None, zip_entry: tuple[zipfile.ZipFile, zipfile.ZipInfo] | None = None):
+        self.filename, self.data, self.path, self.fileobj, self.zip_entry = filename, data, path, fileobj, zip_entry
+        self.too_large = too_large  # over MAX_FILE_SIZE: refused without its bytes ever being read
+        self._sha: str | None = None
+
+    def size(self) -> int:
+        if self.data is not None:
+            return len(self.data)
+        if self.path is not None:
+            return os.path.getsize(self.path)
+        if self.zip_entry is not None:
+            return self.zip_entry[1].file_size
+        if self.fileobj is not None:
+            self.fileobj.seek(0, os.SEEK_END)
+            return self.fileobj.tell()
+        return 0
+
+    def chunks(self, size: int = CHUNK) -> Iterator[bytes]:
+        if self.data is not None:
+            yield from (self.data[i:i + size] for i in range(0, len(self.data), size))
+        elif self.path is not None:
+            with open(self.path, "rb") as fh:
+                while c := fh.read(size):
+                    yield c
+        elif self.fileobj is not None:
+            self.fileobj.seek(0)
+            while c := self.fileobj.read(size):
+                yield c
+        elif self.zip_entry is not None:
+            z, info = self.zip_entry
+            with z.open(info) as fh:
+                while c := fh.read(size):
+                    yield c
+
+    def head(self) -> bytes:
+        """The first bytes, enough to tell the file type (formats.sniff)."""
+        if self.data is not None:
+            return self.data[:1024]
+        g = self.chunks(1024)
+        try:
+            return next(g, b"")
+        finally:
+            g.close()
+
+    def sha(self) -> str:
+        if self._sha is None:
+            h = hashlib.sha256()
+            for c in self.chunks():
+                h.update(c)
+            self._sha = h.hexdigest()
+        return self._sha
+
+    def zip_source(self, stack: contextlib.ExitStack) -> bytes | BinaryIO:
+        """What zipfile can read this file from (seekable)."""
+        if self.data is not None:
+            return self.data
+        if self.path is not None:
+            return stack.enter_context(open(self.path, "rb"))
+        return self.fileobj
 
 
 @dataclass
@@ -123,37 +190,35 @@ def ensure_folder_path(db: DB, root_id: int | None, parts: list[str]) -> int | N
     return fid
 
 
-def expand_zip(data: bytes) -> tuple[list[tuple[list[str], InFile]], list[dict]]:
-    """Files in a zip with their folder path, and the entries left out (over the size limits). Sizes are taken from
-    the zip's directory before anything is unpacked (zipfile never returns more than an entry's stated size), so a
-    zip bomb is refused without inflating it."""
+def expand_zip(src: bytes | BinaryIO, stack: contextlib.ExitStack | None = None
+               ) -> tuple[list[tuple[list[str], InFile]], list[dict]]:
+    """Files in a zip with their folder path (read from the zip when stored, nothing is unpacked here), and the
+    entries left out (over the size limits). Sizes are taken from the zip's directory (zipfile never returns more
+    than an entry's stated size), so a zip bomb is refused without inflating it. The zip stays open until `stack`
+    closes."""
     out, skipped, total = [], [], 0
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        infos = [i for i in z.infolist() if not i.is_dir()][:MAX_ZIP_FILES]
-        for i in infos:
-            name = i.filename
-            try:  # zip files from Windows often use cp866 for Cyrillic names
-                if not (i.flag_bits & 0x800):
-                    name = i.filename.encode("cp437").decode("cp866")
-            except (UnicodeEncodeError, UnicodeDecodeError):
-                pass
-            parts = [p for p in name.replace("\\", "/").split("/") if p]
-            if not parts or parts[-1].startswith(".") or "__MACOSX" in parts:
-                continue
-            if i.flag_bits & 0x1:  # password-protected: cannot be read (zipfile raised RuntimeError: a 500)
-                skipped.append({"filename": parts[-1], "reason": "unsupported_type"})
-                continue
-            if i.file_size > MAX_FILE_SIZE or total + i.file_size > MAX_ZIP_TOTAL:
-                skipped.append({"filename": parts[-1], "reason": "file_too_large"})
-                continue
-            try:
-                data = z.read(i)
-            except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError):
-                # one damaged entry (bad CRC, broken deflate stream) or a compression zipfile cannot read
-                skipped.append({"filename": parts[-1], "reason": "unsupported_type"})
-                continue
-            total += i.file_size
-            out.append((parts[:-1], InFile(parts[-1], data)))
+    z = zipfile.ZipFile(io.BytesIO(src) if isinstance(src, bytes) else src)
+    if stack is not None:
+        stack.callback(z.close)
+    infos = [i for i in z.infolist() if not i.is_dir()][:MAX_ZIP_FILES]
+    for i in infos:
+        name = i.filename
+        try:  # zip files from Windows often use cp866 for Cyrillic names
+            if not (i.flag_bits & 0x800):
+                name = i.filename.encode("cp437").decode("cp866")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            pass
+        parts = [p for p in name.replace("\\", "/").split("/") if p]
+        if not parts or parts[-1].startswith(".") or "__MACOSX" in parts:
+            continue
+        if i.flag_bits & 0x1:  # password-protected: cannot be read (zipfile raised RuntimeError: a 500)
+            skipped.append({"filename": parts[-1], "reason": "unsupported_type"})
+            continue
+        if i.file_size > MAX_FILE_SIZE or total + i.file_size > MAX_ZIP_TOTAL:
+            skipped.append({"filename": parts[-1], "reason": "file_too_large"})
+            continue
+        total += i.file_size
+        out.append((parts[:-1], InFile(parts[-1], zip_entry=(z, i))))
     return out, skipped
 
 
@@ -170,17 +235,37 @@ def ingest(db: DB, meta: IngestMeta, files: list[InFile], uploaded_by: int | Non
     db.add(ev)
     db.flush()
 
+    with contextlib.ExitStack() as stack:  # zips stay open until their files are stored
+        created, duplicates, skipped = _store_files(db, meta, ev, files, folder_id, tag_ids, preserve_zip_structure,
+                                                    stack)
+    if skipped and not created and not duplicates:
+        # nothing usable at all: refuse the request (nothing was stored; the caller's session rolls back the event)
+        db.rollback()
+        raise IngestRejected(skipped[0]["reason"])
+    if duplicates and not created:
+        reactions.queue(db, ev, reactions.SAVED)  # already stored: same answer to the sender as a fresh save
+    db.commit()
+    for d in created:
+        enqueue_document(d, meta.priority)
+    return {"ingest_event_id": ev.id, "document_ids": created, "duplicates": duplicates, "skipped": skipped}
+
+
+def _store_files(db: DB, meta: IngestMeta, ev: m.IngestEvent, files: list[InFile], folder_id: int | None,
+                 tag_ids: list[int], preserve_zip_structure: bool, stack: contextlib.ExitStack
+                 ) -> tuple[list[int], list[dict], list[dict]]:
+    """Stores the files (zips unpacked into their folders) and makes their documents: (document ids, duplicates,
+    skipped files)."""
     # expand zips into (folder, file) groups
     groups: dict[int | None, list[InFile]] = {}
     skipped: list[dict] = []
     for f in files:
-        if f.too_large or len(f.data) > MAX_FILE_SIZE:  # a zip too: it is not unpacked
+        if f.too_large or f.size() > MAX_FILE_SIZE:  # a zip too: it is not unpacked
             skipped.append({"filename": f.filename, "reason": "file_too_large"})
             continue
-        kind, _ = sniff(f.filename, f.data)
+        kind, _ = sniff(f.filename, f.head())
         if kind == "zip":
             try:
-                inner_files, too_large = expand_zip(f.data)
+                inner_files, too_large = expand_zip(f.zip_source(stack), stack)
             except (zipfile.BadZipFile, NotImplementedError, RuntimeError, zlib.error, EOFError):  # damaged
                 skipped.append({"filename": f.filename, "reason": "unsupported_type"})
                 continue
@@ -191,32 +276,40 @@ def ingest(db: DB, meta: IngestMeta, files: list[InFile], uploaded_by: int | Non
         else:
             groups.setdefault(folder_id, []).append(f)
 
-    # the contents of everything about to be stored, locked against a purge of the same contents (see lock_originals)
-    lock_originals(db, (hashlib.sha256(f.data).hexdigest() for fl in groups.values() for f in fl
-                        if len(f.data) <= MAX_FILE_SIZE))
+    # every file's content hash (read a piece at a time; a damaged zip entry is left out here), then the contents
+    # about to be stored are locked against a purge of the same contents (see lock_originals)
+    for fid, flist in groups.items():
+        readable = []
+        for f in flist:
+            try:
+                f.sha()
+            except _ZIP_ERRORS:
+                skipped.append({"filename": f.filename, "reason": "unsupported_type"})
+                continue
+            readable.append(f)
+        groups[fid] = readable
+    lock_originals(db, (f.sha() for fl in groups.values() for f in fl))
     created, duplicates = [], []
     seen_sha: set[str] = set()
     for fid, flist in groups.items():
         stored: list[m.FileOriginal] = []
         for f in flist:
-            if len(f.data) > MAX_FILE_SIZE:  # a file unpacked from a zip
-                skipped.append({"filename": f.filename, "reason": "file_too_large"})
-                continue
-            kind, mime = sniff(f.filename, f.data)
+            kind, mime = sniff(f.filename, f.head())
             if kind in ("unsupported", "zip"):
                 skipped.append({"filename": f.filename, "reason": "unsupported_type"})
                 continue
             filename = decode_name(os.path.basename(f.filename))[:500]
-            key, sha = storage().put_original(f.data)
+            sha = f.sha()
             dup = _find_duplicate(db, sha)
             if (dup is not None or sha in seen_sha) and not meta.combine:
                 # already stored (the blob too: same content, same key): no file row that nothing would ever use
                 # (it also kept the blob from being deleted with the document it duplicates)
                 duplicates.append({"filename": filename, "document_id": dup})
                 continue
+            key = storage().put_original_chunks(f.chunks(), sha)
             seen_sha.add(sha)
             fo = m.FileOriginal(ingest_event_id=ev.id, blob_key=key, sha256=sha, mime=mime, filename=filename,
-                                size=len(f.data))
+                                size=f.size())
             db.add(fo)
             db.flush()
             stored.append(fo)
@@ -234,16 +327,7 @@ def ingest(db: DB, meta: IngestMeta, files: list[InFile], uploaded_by: int | Non
             for t in tag_ids:
                 db.add(m.DocumentTag(document_id=doc.id, tag_id=t))
             created.append(doc.id)
-    if skipped and not created and not duplicates:
-        # nothing usable at all: refuse the request (nothing was stored; the caller's session rolls back the event)
-        db.rollback()
-        raise IngestRejected(skipped[0]["reason"])
-    if duplicates and not created:
-        reactions.queue(db, ev, reactions.SAVED)  # already stored: same answer to the sender as a fresh save
-    db.commit()
-    for d in created:
-        enqueue_document(d, meta.priority)
-    return {"ingest_event_id": ev.id, "document_ids": created, "duplicates": duplicates, "skipped": skipped}
+    return created, duplicates, skipped
 
 
 def _find_duplicate(db: DB, sha: str) -> int | None:

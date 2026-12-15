@@ -74,3 +74,37 @@ def test_csv_separator_detection():
     assert csv_separator("single column\nvalue\n") == ","
     data, opt = _csv_for_libreoffice("Товар;Сумма\nСыр;350,25\n".encode("cp1251"))
     assert data.decode("utf-8").startswith("Товар;Сумма") and opt.endswith(":59,34,76,1")
+
+
+def test_in_file_sources_read_alike(tmp_path):
+    import hashlib
+
+    from soroka.ingest import InFile
+
+    data = bytes(range(256)) * 5000  # over one chunk
+    p = tmp_path / "f.bin"
+    p.write_bytes(data)
+    with open(p, "rb") as fh:
+        z, _ = expand_zip(_zip({"f.bin": data}))
+        for f in (InFile("f.bin", data), InFile("f.bin", path=str(p)), InFile("f.bin", fileobj=fh), z[0][1]):
+            assert f.size() == len(data) and f.head() == data[:1024]
+            assert b"".join(f.chunks()) == data and f.sha() == hashlib.sha256(data).hexdigest()
+
+
+def test_zip_entries_are_not_unpacked_until_read():
+    files, _ = expand_zip(_zip({"a.pdf": b"%PDF-1"}))
+    f = files[0][1]
+    assert f.data is None and f.zip_entry is not None and f.head() == b"%PDF-1"
+
+
+def test_streamed_original_is_checked_against_its_hash():
+    import hashlib
+
+    from soroka.storage import storage
+
+    data = b"content " * 1000
+    sha = hashlib.sha256(data).hexdigest()
+    key = storage().put_original_chunks(iter([data[:10], data[10:]]), sha)
+    assert storage().get(key) == data
+    with pytest.raises(ValueError):
+        storage().put_original_chunks(iter([b"other"]), hashlib.sha256(b"different").hexdigest())

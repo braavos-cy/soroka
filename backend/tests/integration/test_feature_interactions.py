@@ -1,4 +1,5 @@
 """Features that broke each other (found in a review, December 2026), checked end to end: real API, real pipeline."""
+import json
 from datetime import timedelta
 
 from sqlalchemy import text
@@ -293,3 +294,39 @@ def test_lookup_indexes_exist():
         names = {r[0] for r in c.execute(text("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"))}
     assert {"ix_document_ingest_event_id", "ix_file_original_ingest_event_id", "ix_ingest_event_platform_chat_id",
             "ix_ingest_event_reaction_pending"} <= names
+
+
+# ---------------------------------------------------------------- ingest without holding files in memory
+def test_zip_and_upload_session_ingest(api):
+    import io
+    import zipfile
+
+    from soroka.storage import storage
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Bills/2026/scan.jpg", document_photo(15))
+        z.writestr("Bills/notes.txt", "квитанция об оплате")
+        z.writestr("junk.html", "<html>")
+    raw = bytearray(buf.getvalue())
+    r = api.post("/api/ingest", files=[("files", ("archive.zip", bytes(raw), "application/zip"))],
+                 data={"meta": "{}"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert len(out["document_ids"]) == 2 and out["skipped"] == [{"filename": "junk.html", "reason": "unsupported_type"}]
+    with SessionLocal() as db:
+        names = {f.name for f in db.query(m.Folder)}
+        files = db.query(m.FileOriginal).all()
+        assert {"Bills", "2026"} <= names
+        assert all(storage().get(f.blob_key)[:2] in (b"\xff\xd8", "к".encode()[:2]) for f in files)
+
+    # a resumable upload session, handed to ingest by id: read from its file on disk
+    photo = document_photo(16)
+    s = api.post("/api/uploads", json={"filename": "session.jpg", "size": len(photo)}).json()
+    assert api.put(f"/api/uploads/{s['id']}?offset=0", content=photo).json()["received"] == len(photo)
+    r = api.post("/api/ingest", data={"meta": "{}", "upload_ids": json.dumps([s["id"]])})
+    assert r.status_code == 200, r.text
+    [d] = r.json()["document_ids"]
+    run_jobs()
+    assert api.doc(d)["status"] == "ready"
+    assert api.get(f"/api/uploads/{s['id']}").status_code == 404  # the session is gone

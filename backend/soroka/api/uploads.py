@@ -143,12 +143,13 @@ def discard(upload_id: str) -> None:
         (_dir() / f"{upload_id}{ext}").unlink(missing_ok=True)
 
 
-def take(upload_id: str, p: Principal) -> tuple[str, bytes]:
-    """(filename, bytes) of a complete upload session, for /api/ingest."""
+def take(upload_id: str, p: Principal) -> tuple[str, Path]:
+    """(filename, file on disk) of a complete upload session, for /api/ingest (read from there while it is stored;
+    the session is discarded afterwards)."""
     meta, part = _load(upload_id, p)
     if _received(part) != meta["size"]:
         raise HTTPException(409, "upload_incomplete")
-    return meta["filename"], part.read_bytes()
+    return meta["filename"], part
 
 
 def cleanup_stale() -> int:

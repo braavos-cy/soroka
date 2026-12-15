@@ -46,9 +46,10 @@ async def ingest_files(request: Request, files: list[UploadFile] | None = File(N
     if not isinstance(ids, list):
         raise HTTPException(400, "bad_upload_ids")
     ids = [str(x) for x in ids]
-    # a file over the limit is refused by its size (the upload is spooled to disk), not read into memory first
-    in_files = [InFile(f.filename or "file", b"", too_large=True) if (f.size or 0) > MAX_FILE_SIZE
-                else InFile(f.filename or "file", await f.read()) for f in (files or [])]
+    # read from where the web server spooled them (to disk, beyond a small size) while they are stored, a piece at
+    # a time: never whole in memory. A file over the limit is refused by its size.
+    in_files = [InFile(f.filename or "file", too_large=(f.size or 0) > MAX_FILE_SIZE, fileobj=f.file)
+                for f in (files or [])]
     # reading the uploaded files, hashing and storing them and the database work block: in a thread, so the API
     # keeps answering everyone else meanwhile (in the event loop a 100 MB upload froze every page for seconds,
     # far longer when the workers keep the disk busy)
@@ -99,7 +100,7 @@ def _parse_meta(meta: str) -> IngestMeta:
 
 def _ingest_sync(request: Request, p: Principal, db: DB, md: IngestMeta, ids: list[str],
                  in_files: list[InFile]) -> dict:
-    in_files += [InFile(*uploads.take(u, p)) for u in ids]
+    in_files += [InFile(name, path=str(path)) for name, path in (uploads.take(u, p) for u in ids)]
     if not in_files:
         raise HTTPException(400, "no_files")
     try:
