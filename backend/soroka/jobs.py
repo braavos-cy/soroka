@@ -1,5 +1,13 @@
-"""Job queue (RQ). Priority: high = live ingest, default = user-edit re-render, low = bulk backlog."""
+"""Job queue (RQ). Priority: high = live ingest, default = user-edit re-render, low = bulk backlog.
+
+Jobs are queued after the database change they belong to is committed. Queuing that fails (Redis down or
+restarting) is logged, not raised: the change stands, and the scheduler queues work that has no job again
+(pipeline.runner.requeue_lost_jobs). Raising answered the request with an error although the upload or edit had
+been saved, and nothing ever ran it."""
+import logging
+
 from redis import Redis
+from redis.exceptions import RedisError
 from rq import Queue
 
 from .config import settings
@@ -18,17 +26,26 @@ def queue(name: str) -> Queue:
     return Queue(name, connection=redis(), default_timeout=3600)
 
 
+log = logging.getLogger("soroka.jobs")
+
+
+def _enqueue(priority: str, func: str, *args, **kw) -> None:
+    try:
+        queue(priority).enqueue(func, *args, **kw)
+    except RedisError:
+        log.warning("could not queue %s%s: the scheduler queues it again", func.rsplit(".", 1)[-1], args, exc_info=True)
+
+
 def enqueue_document(document_id: int, priority: str = "high") -> None:
-    queue(priority).enqueue("soroka.pipeline.runner.process_document", document_id,
-                            job_id=f"doc-{document_id}-{_nonce()}")
+    _enqueue(priority, "soroka.pipeline.runner.process_document", document_id, job_id=f"doc-{document_id}-{_nonce()}")
 
 
 def enqueue_page(page_id: int, from_stage: str = "quality", priority: str = "default") -> None:
-    queue(priority).enqueue("soroka.pipeline.runner.process_page_job", page_id, from_stage)
+    _enqueue(priority, "soroka.pipeline.runner.process_page_job", page_id, from_stage)
 
 
 def enqueue_finalize(document_id: int, priority: str = "default") -> None:
-    queue(priority).enqueue("soroka.pipeline.runner.finalize_document", document_id)
+    _enqueue(priority, "soroka.pipeline.runner.finalize_document", document_id)
 
 
 def queue_lengths() -> dict[str, int]:

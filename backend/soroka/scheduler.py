@@ -16,7 +16,7 @@ from .config import settings
 from .formats import MAX_FILE_SIZE
 from .db import SessionLocal, now
 from .ingest import InFile, IngestMeta, IngestRejected, ensure_folder_path, ingest
-from .pipeline.runner import fail_orphaned_pages
+from .pipeline.runner import fail_orphaned_pages, requeue_lost_jobs
 from .purge import purge
 from .search import prune_vocabulary
 from .storage import storage
@@ -197,6 +197,8 @@ def main() -> None:
                 last_orphans = time.time()
                 if n := fail_orphaned_pages(db):
                     log.warning("%d page(s) left processing by a job that died marked failed", n)
+                if n := requeue_lost_jobs(db):
+                    log.warning("%d page(s) / document(s) waiting for a job that did not exist queued again", n)
             if time.time() - last_retention > 3600:
                 retention(db)
                 if n := cleanup_stale_uploads():

@@ -1074,6 +1074,91 @@ def fail_orphaned_pages(db) -> int:
     return len(failed)
 
 
+LOST_AFTER = timedelta(minutes=5)
+
+
+def _jobs_known() -> tuple[set[int], set[int]]:
+    """(page ids, document ids) that have a job waiting in a queue or running now."""
+    from rq.job import Job
+    from rq.registry import StartedJobRegistry
+
+    from ..jobs import queue, redis
+
+    pages, docs = set(), set()
+    for name in ("high", "default", "low"):
+        q = queue(name)
+        # the queue before the registry: a job taken by a worker in between is then seen in the registry
+        ids = q.get_job_ids() + [i.split(":")[0] for i in StartedJobRegistry(queue=q).get_job_ids()]
+        for i in range(0, len(ids), 500):
+            for job in Job.fetch_many(ids[i:i + 500], connection=redis()):
+                if job is None or not job.args:
+                    continue
+                fn = job.func_name or ""
+                if fn.endswith("process_page_job"):
+                    pages.add(job.args[0])
+                elif fn.endswith(("process_document", "finalize_document")):
+                    docs.add(job.args[0])
+    return pages, docs
+
+
+def requeue_lost_jobs(db) -> int:
+    """Work that is waiting for a job that does not exist is queued again. A page or document is marked queued and
+    committed before its job is queued: when queuing failed (Redis down or restarting) or the job was lost (Redis
+    keeps the last second of writes only in memory), it waited forever: fail_orphaned_pages only looks at pages a
+    job had started. Covers queued pages and documents, documents whose split into pages died with its worker (no
+    pages, never finished) and documents whose pages are all done but which were never finalized. Returns how many
+    were queued again or finished."""
+    cutoff = now() - LOST_AFTER
+    pages = db.query(m.Page.id).filter(m.Page.status == "queued", m.Page.updated_at < cutoff).all()
+    docs = db.query(m.Document).filter(m.Document.trashed_at.is_(None), m.Document.updated_at < cutoff,
+                                       m.Document.status.in_(("queued", "processing"))).all()
+    if not pages and not docs:
+        return 0
+    known_pages, known_docs = _jobs_known()
+    lost_pages = {p for (p,) in pages} - known_pages
+    lost_docs = [d for d in docs if d.id not in known_docs]
+    split_lost, unfinished = [], []
+    for d in lost_docs:
+        if d.status == "queued":
+            split_lost.append(d)
+            continue
+        busy = db.query(m.Page.id).filter(m.Page.id.in_(current_page_ids(db, d) or [-1]),
+                                          m.Page.status.in_(("queued", "processing"))).first()
+        if d.current_version_id is None:
+            split_lost.append(d)  # 'processing' without pages: the split died
+        elif busy is None:
+            unfinished.append(d.id)  # every page done, the document never finalized
+    if not (lost_pages or split_lost or unfinished):
+        return 0
+    # once more, now that the candidates are known: a job taken between the two reads above is not queued twice
+    again_pages, again_docs = _jobs_known()
+    lost_pages -= again_pages
+    split_lost = [d for d in split_lost if d.id not in again_docs]
+    unfinished = [i for i in unfinished if i not in again_docs]
+    from ..jobs import redis
+    n = 0
+    for pid in sorted(lost_pages):
+        log.warning("page %s: queued without a job, queued again", pid)
+        enqueue_page(pid, "quality", "default")
+        n += 1
+    for d in split_lost:
+        # a split that kills its worker every time (a file that crashes the decoder) is tried twice a day at most
+        if d.status == "processing" and not redis().set(f"lost-split:{d.id}", 1, nx=True, ex=24 * 3600):
+            log.error("document %s: splitting into pages stopped without a result twice, marked failed", d.id)
+            d.status = "error"
+            d.status_detail = "Processing stopped unexpectedly (the worker process crashed or was stopped). Run it again."
+            db.commit()
+        else:
+            log.warning("document %s: %s without a job, queued again", d.id, d.status)
+            enqueue_document(d.id, d.queue or "high")
+        n += 1
+    for i in unfinished:
+        log.warning("document %s: all pages done but never finalized, finalizing", i)
+        finalize_document(i)
+        n += 1
+    return n
+
+
 def _pages_in_active_docs(db, page_ids: set[int], exclude_docs: list[int]) -> set[int]:
     """Those of `page_ids` that a live document other than `exclude_docs` holds (looked up through the page_ids
     index: every live document's pages used to be listed on each trashing)."""

@@ -170,3 +170,50 @@ def test_migration_marks_accepted_documents_and_untrashes_rejected_ones(api):
         assert db.get(m.Document, ok).accepted_at is not None
         d = db.get(m.Document, rej)
         assert d.accepted_at is None and d.trashed_at is None and d.status == "rejected"
+
+
+# ---------------------------------------------------------------- work whose job was lost
+def _age(table: str, ids: list[int], **set_) -> None:
+    """Make rows look as if they last changed 10 minutes ago (with these columns set)."""
+    cols = "".join(f", {k} = :{k}" for k in set_)
+    with engine.begin() as c:
+        c.execute(text(f"UPDATE {table} SET updated_at = now() - interval '10 minutes'{cols} WHERE id = ANY(:ids)"),
+                  {"ids": ids, **set_})
+
+
+def test_lost_jobs_are_queued_again(api):
+    from soroka.jobs import redis
+    from soroka.pipeline.runner import requeue_lost_jobs
+
+    [d] = api.upload([("lost.jpg", document_photo(11))])
+    redis().flushdb()  # the document's job is lost (Redis restarted before writing it to disk)
+    with SessionLocal() as db:
+        assert requeue_lost_jobs(db) == 0  # too recent: its job may still be on its way
+    _age("document", [d])
+    with SessionLocal() as db:
+        assert requeue_lost_jobs(db) == 1
+        assert requeue_lost_jobs(db) == 0  # queued now: not twice
+    run_jobs()
+    assert api.doc(d)["status"] == "ready"
+
+    # a page queued again (an edit) whose job was lost
+    pid = api.doc(d)["pages"][0]["id"]
+    _age("page", [pid], status="queued")
+    _age("document", [d], status="processing")
+    with SessionLocal() as db:
+        assert requeue_lost_jobs(db) == 1
+    run_jobs()
+    assert api.doc(d)["status"] == "ready" and api.page(pid)["status"] == "ready"
+
+
+def test_a_split_that_keeps_dying_is_marked_failed(api):
+    from soroka.jobs import redis
+    from soroka.pipeline.runner import requeue_lost_jobs
+
+    [d] = api.upload([("crash.jpg", document_photo(12))])
+    for expected in ("processing", "error"):
+        redis().delete(*redis().keys("rq:*") or ["none"])  # the split job died with its worker
+        _age("document", [d], status="processing")
+        with SessionLocal() as db:
+            assert requeue_lost_jobs(db) == 1
+            assert db.get(m.Document, d).status == expected
