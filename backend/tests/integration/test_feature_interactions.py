@@ -355,3 +355,15 @@ def test_renaming_a_top_level_folder_to_a_taken_name_is_refused(api):
     other = api.post("/api/folders", json={"name": "Other"}).json()["id"]
     r = api.patch(f"/api/folders/{other}", json={"name": "Taxes"})
     assert r.status_code == 409 and r.json()["detail"] == "folder_exists"
+
+
+def test_bulk_tagging_makes_documents_findable_by_the_tag(api):
+    ids = [d for i in range(3) for d in api.upload([(f"t{i}.txt", f"заметка номер {i}".encode())])]
+    run_jobs()
+    tag = api.post("/api/tags", json={"name": "Квитанции", "color": "#888"}).json()["id"]
+    assert api.post("/api/documents/bulk", json={"ids": ids, "action": "tag_add", "tag_ids": [tag]}).status_code == 200
+    found = {d["id"] for d in api.get("/api/documents", params={"q": "квитанции"}).json()["items"]}
+    assert found == set(ids)
+    api.post("/api/documents/bulk", json={"ids": ids[:1], "action": "tag_remove", "tag_ids": [tag]})
+    found = {d["id"] for d in api.get("/api/documents", params={"q": "квитанции"}).json()["items"]}
+    assert found == set(ids[1:])

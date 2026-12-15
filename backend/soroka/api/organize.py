@@ -10,7 +10,7 @@ from .. import models as m
 from ..db import get_db, now
 from ..deps import Principal, audit, client_ip, ui_user
 from ..pipeline.control import stop_processing_many
-from ..search import index_document
+from ..search import index_documents
 
 router = APIRouter(prefix="/api", tags=["organize"])
 
@@ -236,8 +236,7 @@ def _tagged_doc_ids(db: DB, tag_ids: list[int]) -> list[int]:
 def _reindex(db: DB, doc_ids: list[int]) -> None:
     """Tag names are part of the search index: documents whose tags changed are indexed again. Caller commits."""
     db.flush()
-    for d in db.query(m.Document).filter(m.Document.id.in_(doc_ids or [-1])).populate_existing().all():
-        index_document(db, d)
+    index_documents(db, db.query(m.Document).filter(m.Document.id.in_(doc_ids or [-1])).populate_existing().all())
 
 
 def _chats_retag(db: DB, mapping: dict[int, int | None]) -> None:

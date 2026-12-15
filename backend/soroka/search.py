@@ -110,24 +110,41 @@ def locate_hits(doc: m.Document, where: str, hits: list[str]) -> list[dict]:
 
 
 def index_document(db: DB, doc: m.Document) -> None:
-    filenames = [r[0] for r in db.query(m.FileOriginal.filename)
-                 .join(m.Page, m.Page.file_original_id == m.FileOriginal.id)
-                 .filter(m.Page.id.in_(current_page_ids(db, doc))).distinct().all()]
-    title = prepare(doc.title)
-    meta = prepare(document_meta_text(doc, filenames))
-    body = prepare((doc.content or "")[:MAX_BODY])
-    doc.search_text = PART.join([title, meta, body])
+    index_documents(db, [doc])
+
+
+def index_documents(db: DB, docs: list[m.Document]) -> None:
+    """Writes the documents' search text and vector, and adds their words to the typo-tolerance vocabulary. A fixed
+    number of queries however many documents (tagging a few hundred at once indexed them four queries each)."""
+    if not docs:
+        return
+    db.flush()
+    versions = {v.id: v.page_ids or [] for v in db.query(m.DocumentVersion).filter(
+        m.DocumentVersion.id.in_([d.current_version_id for d in docs if d.current_version_id] or [-1]))}
+    page_ids = {d.id: versions.get(d.current_version_id, []) for d in docs}
+    names: dict[int, str] = dict(db.query(m.Page.id, m.FileOriginal.filename)
+                                 .join(m.FileOriginal, m.Page.file_original_id == m.FileOriginal.id)
+                                 .filter(m.Page.id.in_({p for ps in page_ids.values() for p in ps} or [-1])))
+    rows, words = [], set()
+    for doc in docs:
+        filenames = list(dict.fromkeys(names[p] for p in page_ids[doc.id] if p in names))
+        title = prepare(doc.title)
+        meta = prepare(document_meta_text(doc, filenames))
+        body = prepare((doc.content or "")[:MAX_BODY])
+        doc.search_text = PART.join([title, meta, body])
+        rows.append({"title": title, "meta": meta, "body": body, "id": doc.id})
+        words |= {w.lower() for w in WORD_RE.findall(title + " " + meta + " " + body)
+                  if 3 <= len(w) <= 40 and not w.isdigit()}
     db.flush()
     db.execute(text("""
         UPDATE document SET search_vector =
             setweight(to_tsvector('russian', :title), 'A') || setweight(to_tsvector('english', :title), 'A') ||
             setweight(to_tsvector('russian', :meta), 'B') || setweight(to_tsvector('english', :meta), 'B') ||
             setweight(to_tsvector('russian', :body), 'C') || setweight(to_tsvector('english', :body), 'D')
-        WHERE id = :id"""), {"title": title, "meta": meta, "body": body, "id": doc.id})
-    words = {w.lower() for w in WORD_RE.findall(title + " " + meta + " " + body) if 3 <= len(w) <= 40 and not w.isdigit()}
+        WHERE id = :id"""), rows)
     if words:
         db.execute(text("INSERT INTO search_word(word) SELECT unnest(CAST(:w AS text[])) ON CONFLICT DO NOTHING"),
-                   {"w": list(words)})
+                   {"w": sorted(words)})
 
 
 def prune_vocabulary(db: DB) -> int:

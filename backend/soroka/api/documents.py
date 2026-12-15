@@ -27,7 +27,7 @@ from ..pdfout import has_pdf, write_pdf
 from ..pipeline.control import reject, resume_processing, stop_page, stop_processing_many, worst
 from ..pipeline.recipe import add_version, apply_edit, default_recipe, lock_page, normalize
 from ..search import (HIT_PARTS, build_tsquery, current_page_ids, documents_with_page, exact_filters, exact_hit_filter,
-                      headlines_by_part, index_document, locate_hits, merge_hits, phrase_match, rank, split_hits)
+                      headlines_by_part, index_document, index_documents, locate_hits, merge_hits, phrase_match, rank, split_hits)
 from ..purge import purge
 from ..security import new_token
 from ..storage import storage
@@ -533,9 +533,8 @@ def bulk(body: BulkIn, request: Request, p: Principal = Depends(ui_user), db: DB
         raise HTTPException(400, "bad_action")
     db.flush()
     if body.action in ("tag_add", "tag_remove"):
-        for d in docs:
-            db.refresh(d)
-            index_document(db, d)
+        index_documents(db, db.query(m.Document).filter(m.Document.id.in_([d.id for d in docs] or [-1]))
+                        .populate_existing().all())
     db.commit()
     return {"ok": True, "count": len(docs)}
 

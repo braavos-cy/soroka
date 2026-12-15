@@ -13,7 +13,7 @@ from ..deps import Principal, audit, client_ip, connector, ingest_principal
 from ..formats import MAX_FILE_SIZE
 from ..jobs import redis
 from ..ingest import InFile, IngestMeta, IngestRejected, ingest
-from ..search import index_document
+from ..search import index_documents
 from . import uploads
 
 router = APIRouter(prefix="/api", tags=["ingest"])
@@ -133,9 +133,7 @@ def append_context(event_id: int, body: ContextIn, p: Principal = Depends(connec
         raise HTTPException(404)
     seen = {c.get("id") for c in ev.context or []}
     ev.context = list(ev.context or []) + [c for c in body.messages if c.get("id") not in seen]
-    for d in db.query(m.Document).filter_by(ingest_event_id=ev.id).all():
-        if d.status == "ready":
-            index_document(db, d)
+    index_documents(db, db.query(m.Document).filter_by(ingest_event_id=ev.id, status="ready").all())
     db.commit()
     return {"ok": True}
 
