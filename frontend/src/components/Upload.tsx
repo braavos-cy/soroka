@@ -7,7 +7,8 @@ import { Camera, FilePlus, FolderUp, UploadCloud, X } from 'lucide-react'
 
 export type Item = { file: File; path: string[] } // path = sub-folders (from folder uploads / drag & drop)
 
-// What can be uploaded; the server checks the same (backend/soroka/formats.py: ACCEPT_EXT, MAX_FILE_SIZE)
+// What can be uploaded; the server checks the same (backend/soroka/formats.py: ACCEPT_EXT, MAX_FILE_SIZE). The
+// integration tests compare the two (test_upload_page_accepts_what_the_server_accepts).
 export const ACCEPT_EXT = ['.jpg', '.jpeg', '.png', '.heic', '.heif', '.webp', '.tif', '.tiff', '.bmp', '.gif', '.avif', '.pdf',
   '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.odt', '.ods', '.odp', '.rtf', '.txt', '.csv', '.zip']
 export const MAX_FILE_MB = 100

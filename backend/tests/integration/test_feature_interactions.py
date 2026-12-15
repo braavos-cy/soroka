@@ -367,3 +367,17 @@ def test_bulk_tagging_makes_documents_findable_by_the_tag(api):
     api.post("/api/documents/bulk", json={"ids": ids[:1], "action": "tag_remove", "tag_ids": [tag]})
     found = {d["id"] for d in api.get("/api/documents", params={"q": "квитанции"}).json()["items"]}
     assert found == set(ids[1:])
+
+
+def test_upload_page_accepts_what_the_server_accepts():
+    """The upload page checks files before sending them, with its own copy of the list and the limit (the server
+    and the page are built separately); a type added to one side only was refused, or offered and then refused."""
+    import re
+    from pathlib import Path
+
+    from soroka.formats import ACCEPT_EXT, MAX_FILE_SIZE
+
+    src = Path("/frontend/Upload.tsx").read_text()
+    exts = set(re.findall(r"'(\.[a-z0-9]+)'", re.search(r"ACCEPT_EXT = \[(.*?)\]", src, re.S).group(1)))
+    assert exts == ACCEPT_EXT
+    assert int(re.search(r"MAX_FILE_MB = (\d+)", src).group(1)) * 1024 ** 2 == MAX_FILE_SIZE

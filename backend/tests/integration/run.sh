@@ -14,7 +14,9 @@ docker run -d --name "$id-db" --network "$id" -e POSTGRES_USER=soroka -e POSTGRE
 docker run -d --name "$id-redis" --network "$id" redis:7-alpine >/dev/null
 # the first "ready" comes from the init server, which restarts once the database is created
 until docker exec "$id-db" pg_isready -U soroka -d soroka_test -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done
+# the upload page's own copy of the accepted types and size limit, checked against the server's
 docker run --rm --network "$id" -v "$PWD":/app:ro --tmpfs /data \
+  -v "$PWD/../frontend/src/components/Upload.tsx":/frontend/Upload.tsx:ro \
   -e SOROKA_TEST_DATABASE_URL="postgresql+psycopg://soroka:soroka@$id-db:5432/soroka_test" \
   -e SOROKA_TEST_REDIS_URL="redis://$id-redis:6379/0" \
   soroka-backend python -m pytest -q -p no:cacheprovider tests/integration "$@"
