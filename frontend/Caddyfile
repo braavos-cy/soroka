@@ -8,6 +8,14 @@
 	request_body /api/uploads/* {
 		max_size 20MB
 	}
+	# every other request is small JSON (the largest: a few thousand document ids): nothing reads gigabytes into memory
+	@small {
+		path /api/*
+		not path /api/ingest* /api/uploads/*
+	}
+	request_body @small {
+		max_size 10MB
+	}
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		X-Content-Type-Options nosniff

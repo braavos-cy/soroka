@@ -182,16 +182,24 @@ def _is_stop_word(db: DB, term: str) -> bool:
                            {"t": t}).scalar())
 
 
+# Each word of a query costs a few database lookups (stop word, typo tolerance): words beyond these are ignored, so
+# a pasted page of text cannot make one search run thousands of queries.
+MAX_TERMS = 16
+MAX_PHRASES = 4
+
+
 def parse_query(q: str) -> list[tuple[str, str]]:
-    """Returns [(op, term)] where op in AND, OR, NOT. Supports `-word` and `OR`/`ИЛИ`."""
+    """Returns [(op, term)] where op in AND, OR, NOT. Supports `-word` and `OR`/`ИЛИ`. At most MAX_TERMS terms."""
     out: list[tuple[str, str]] = []
     pending_or = False
     for raw in (q or "").split():
+        if len(out) >= MAX_TERMS:
+            break
         if raw.upper() in ("OR", "ИЛИ", "|"):
             pending_or = True
             continue
         neg = raw.startswith("-")
-        for w in WORD_RE.findall(raw):
+        for w in WORD_RE.findall(raw)[:MAX_TERMS - len(out)]:  # "a.b.c…" is many words in one token
             out.append(("NOT" if neg else ("OR" if pending_or and out else "AND"), w))
             pending_or = False
     return out
@@ -205,7 +213,7 @@ def split_quoted(q: str) -> tuple[list[list[str]], str]:
     """'"справка о доходах" 2023' -> ([[справка, о, доходах]], ' 2023'): the quoted phrases as word lists, and
     the rest of the query."""
     q = q or ""
-    phrases = [w for w in (WORD_RE.findall(norm(p)) for p in _QUOTED.findall(q)) if w]
+    phrases = [w[:MAX_TERMS] for w in (WORD_RE.findall(norm(p)) for p in _QUOTED.findall(q)) if w][:MAX_PHRASES]
     return phrases, _QUOTED.sub(" ", q).replace('"', " ")
 
 
