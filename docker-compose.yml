@@ -1,5 +1,5 @@
 # Soroka — single-server deployment. `docker compose up -d --build`
-# GPU worker / ClamAV are optional (see profiles and docker-compose.gpu.yml in later phases).
+# ClamAV is optional: `--profile security`, with CLAMAV_HOST=clamav in .env. Everything runs on the CPU.
 x-backend: &backend
   build: ./backend
   image: soroka-backend

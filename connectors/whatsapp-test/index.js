@@ -48,7 +48,7 @@ async function start() {
       const text = m.message.conversation || body.text || body.caption || ''
       const chat = m.key.remoteJid
       let chatName = chat
-      if (chat.endsWith('@g.us')) { try { chatName = (await sock.groupMetadata(chat)).subject } catch {} }
+      if (chat.endsWith('@g.us')) { try { chatName = (await sock.groupMetadata(chat)).subject } catch (e) { logger.warn({ err: e.message, chat }, 'group name unavailable') } }
       const ctx = body.contextInfo
       console.log(JSON.stringify({
         time: new Date(Number(m.messageTimestamp) * 1000).toISOString(),

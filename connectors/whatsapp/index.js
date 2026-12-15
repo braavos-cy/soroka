@@ -137,7 +137,7 @@ function syncQr() {
   else if (!wantQr && sock) {
     const s = sock
     sock = null // its close event is ignored (see start)
-    try { s.end(undefined) } catch {}
+    try { s.end(undefined) } catch (e) { log.debug({ err: e.message }, 'closing the QR socket failed') }
     log.info('admin page closed: no more QR codes until it is opened again')
     setState('unlinked', UNLINKED_DETAIL)
   }
@@ -391,7 +391,7 @@ async function relink(reason, unlinkOnPhone = true) {
         log.info('device unlinked on the phone')
       } catch (e) { log.warn({ err: e.message }, 'unlink request failed: remove the device on the phone by hand') }
     }
-    try { s?.end(undefined) } catch {}
+    try { s?.end(undefined) } catch (e) { log.debug({ err: e.message }, 'closing the socket failed') }
     // AUTH_DIR is a volume mount point: the directory itself cannot be removed (EBUSY), only its contents
     try {
       for (const f of fs.readdirSync(AUTH_DIR)) fs.rmSync(`${AUTH_DIR}/${f}`, { recursive: true, force: true })
