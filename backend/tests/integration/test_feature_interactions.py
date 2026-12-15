@@ -348,3 +348,10 @@ def test_folder_zip_keeps_subfolders(api):
     r = api.post("/api/documents/download-zip", json={"ids": [], "kind": "text", "folder_ids": [top]})
     names = set(zipfile.ZipFile(io.BytesIO(r.content)).namelist())
     assert names == {f"Top/Sub/{b}_b.jpg.txt", f"Top/{a}_a.jpg.txt"}
+
+
+def test_renaming_a_top_level_folder_to_a_taken_name_is_refused(api):
+    api.post("/api/folders", json={"name": "Taxes"})
+    other = api.post("/api/folders", json={"name": "Other"}).json()["id"]
+    r = api.patch(f"/api/folders/{other}", json={"name": "Taxes"})
+    assert r.status_code == 409 and r.json()["detail"] == "folder_exists"

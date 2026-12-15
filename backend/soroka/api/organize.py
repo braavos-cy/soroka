@@ -59,7 +59,7 @@ def create_folder(body: FolderIn, request: Request, p: Principal = Depends(ui_us
         raise HTTPException(400, "name_required")
     if body.parent_id is not None and db.get(m.Folder, body.parent_id) is None:
         raise HTTPException(404, "parent_not_found")
-    if db.query(m.Folder).filter_by(parent_id=body.parent_id, name=name).first():
+    if _name_taken(db, body.parent_id, name):
         raise HTTPException(409, "folder_exists")
     f = m.Folder(name=name, parent_id=body.parent_id)
     db.add(f)
@@ -91,12 +91,26 @@ def update_folder(fid: int, body: FolderPatch, request: Request, p: Principal = 
         if body.parent_id is not None and body.parent_id in subtree_ids(db, fid):
             raise HTTPException(400, "cycle")
         f.parent_id = body.parent_id
-    if db.query(m.Folder).filter(m.Folder.parent_id == f.parent_id, m.Folder.name == f.name,
-                                 m.Folder.id != f.id).first():
+    if _name_taken(db, f.parent_id, f.name, f.id):
         raise HTTPException(409, "folder_exists")
     audit(db, p, "folder_updated", fid, client_ip(request), name=f.name, parent_id=f.parent_id)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:  # the same name taken at the same moment by another request
+        db.rollback()
+        raise HTTPException(409, "folder_exists") from None
     return {"ok": True}
+
+
+def _name_taken(db: DB, parent_id: int | None, name: str, folder_id: int | None = None) -> bool:
+    """Another folder of this name in the same place. At the top level parent_id is NULL, which `= NULL` never
+    matches: a top-level folder renamed to a taken name got past the check and failed with a server error."""
+    q = db.query(m.Folder.id).filter(m.Folder.parent_id.is_(None) if parent_id is None else m.Folder.parent_id == parent_id,
+                                     m.Folder.name == name)
+    if folder_id is not None:
+        q = q.filter(m.Folder.id != folder_id)
+    with db.no_autoflush:  # the folder's own new name or place is not written before it is checked
+        return q.first() is not None
 
 
 @router.delete("/folders/{fid}")
@@ -150,8 +164,7 @@ def move_folders(db: DB, p: Principal, ip: str | None, fids: list[int], parent_i
     for f in db.query(m.Folder).filter(m.Folder.id.in_(fids or [-1])).all():
         if parent_id is not None and parent_id in subtree_ids(db, f.id):
             raise HTTPException(400, "cycle")
-        if db.query(m.Folder).filter(m.Folder.parent_id.is_(None) if parent_id is None else m.Folder.parent_id == parent_id,
-                                     m.Folder.name == f.name, m.Folder.id != f.id).first():
+        if _name_taken(db, parent_id, f.name, f.id):
             raise HTTPException(409, "folder_exists")
         f.parent_id = parent_id
         db.flush()
