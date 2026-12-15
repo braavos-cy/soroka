@@ -101,7 +101,10 @@ def watch_import_dir(db) -> None:
     failed = IMPORT_DIR / "_failed"  # files whose import kept failing: retried every 30 s forever before
     cutoff = time.time() - 60  # file must be unchanged for a minute (still copying otherwise)
     for path in _import_candidates({done, skipped, failed}):
-        if path.stat().st_mtime > cutoff:
+        try:
+            if path.stat().st_mtime > cutoff:
+                continue
+        except FileNotFoundError:  # moved or deleted since it was listed
             continue
         rel = path.relative_to(IMPORT_DIR)
         try:
@@ -185,37 +188,56 @@ def connector_health(db) -> None:
     db.commit()
 
 
+def _hourly() -> None:
+    with SessionLocal() as db:
+        retention(db)
+    if n := cleanup_stale_uploads():
+        log.info("removed %d abandoned upload sessions", n)
+    if n := cleanup_tmp():
+        log.info("removed %d leftover temporary files", n)
+    if n := prune_import_done():
+        log.info("removed %d imported files older than %d days from import/_done", n, IMPORT_DONE_DAYS)
+
+
+def _lost_work() -> None:
+    with SessionLocal() as db:
+        if n := fail_orphaned_pages(db):
+            log.warning("%d page(s) left processing by a job that died marked failed", n)
+        if n := requeue_lost_jobs(db):
+            log.warning("%d page(s) / document(s) waiting for a job that did not exist queued again", n)
+
+
+def _vocabulary() -> None:
+    with SessionLocal() as db:
+        log.info("search vocabulary: %d words no document has any more removed", prune_vocabulary(db))
+
+
+def _with_db(fn):
+    def run() -> None:
+        with SessionLocal() as db:
+            fn(db)
+    return run
+
+
+# (task, every how many seconds). Each runs on its own, with its own database session: one that fails no longer
+# skips the others for that round (a file vanishing from the import directory stopped the connector check and
+# retention), and one that fails is not tried again before its interval (a failing retention ran every 30 s).
+TASKS = [(_with_db(watch_import_dir), 0), (_with_db(connector_health), 0), (_lost_work, 120), (_hourly, 3600),
+         (_vocabulary, 24 * 3600)]
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    last_retention = last_vocabulary = last_orphans = 0.0
+    last = {fn: 0.0 for fn, _ in TASKS}
     while True:
-        db = SessionLocal()
-        try:
-            watch_import_dir(db)
-            connector_health(db)
-            if time.time() - last_orphans > 120:
-                last_orphans = time.time()
-                if n := fail_orphaned_pages(db):
-                    log.warning("%d page(s) left processing by a job that died marked failed", n)
-                if n := requeue_lost_jobs(db):
-                    log.warning("%d page(s) / document(s) waiting for a job that did not exist queued again", n)
-            if time.time() - last_retention > 3600:
-                retention(db)
-                if n := cleanup_stale_uploads():
-                    log.info("removed %d abandoned upload sessions", n)
-                if n := cleanup_tmp():
-                    log.info("removed %d leftover temporary files", n)
-                if n := prune_import_done():
-                    log.info("removed %d imported files older than %d days from import/_done", n, IMPORT_DONE_DAYS)
-                last_retention = time.time()
-            if time.time() - last_vocabulary > 24 * 3600:
-                last_vocabulary = time.time()
-                log.info("search vocabulary: %d words no document has any more removed", prune_vocabulary(db))
-        except Exception:  # noqa: BLE001
-            db.rollback()
-            log.exception("scheduler tick failed")
-        finally:
-            db.close()
+        for fn, every in TASKS:
+            if time.time() - last[fn] < every:
+                continue
+            last[fn] = time.time()
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                log.exception("scheduler task %s failed", getattr(fn, "__name__", fn))
         time.sleep(30)
 
 
