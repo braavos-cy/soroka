@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
-from PIL import Image, ImageOps, ImageSequence
+from PIL import Image, ImageOps
 
 try:
     import pillow_heif
@@ -21,31 +21,54 @@ MAX_PIXELS = 60_000_000
 Image.MAX_IMAGE_PIXELS = 200_000_000
 
 
-def decode_images(data: bytes) -> list[np.ndarray]:
-    """All frames for multi-page TIFF, first frame for GIF; EXIF orientation applied (and thus stripped)."""
+MAX_FRAMES = 1000  # pages taken from one multi-page image (a TIFF): the rest are left out
+
+
+def image_frame_count(data: bytes) -> int:
+    """Pages of an image file: frames of a multi-page TIFF (at most MAX_FRAMES), 1 for anything else (a GIF's
+    animation frames are not pages). Read from the headers, nothing is decoded."""
     im = Image.open(io.BytesIO(data))
-    fmt = (im.format or "").upper()
-    # the iterator hands out the same Image object seeked to the next frame: each frame is converted before moving
-    # on (collected first, every page was the last frame)
-    frames = [im] if fmt == "GIF" else ImageSequence.Iterator(im)
-    out = []
-    for fr in frames:
-        try:
-            fr = ImageOps.exif_transpose(fr)  # returns a transposed copy; EXIF orientation dropped
-        except Exception:  # noqa: BLE001 - broken EXIF must not block ingest
-            fr = fr.copy()
-        if fr.mode in ("RGBA", "LA", "P"):
-            fr = fr.convert("RGBA")
-            bg = Image.new("RGB", fr.size, (255, 255, 255))
-            bg.paste(fr, mask=fr.split()[-1])
-            fr = bg
-        elif fr.mode != "RGB":
-            fr = fr.convert("RGB")
-        if fr.width * fr.height > MAX_PIXELS:
-            s = (MAX_PIXELS / (fr.width * fr.height)) ** 0.5
-            fr = fr.resize((int(fr.width * s), int(fr.height * s)), Image.LANCZOS)
-        out.append(cv2.cvtColor(np.asarray(fr), cv2.COLOR_RGB2BGR))
-    return out
+    if (im.format or "").upper() == "GIF":
+        return 1
+    return max(1, min(MAX_FRAMES, getattr(im, "n_frames", 1)))
+
+
+def decode_image(data: bytes, index: int = 0) -> np.ndarray:
+    """One page of an image file, EXIF orientation applied (and thus stripped), at most MAX_PIXELS. Only that frame
+    is decoded, and a very large picture is decoded reduced: all frames of a TIFF used to be held at full size at
+    once (a small file with many large frames took more memory than the worker has)."""
+    im = Image.open(io.BytesIO(data))
+    if index:
+        im.seek(index)
+    px = im.width * im.height
+    if px > MAX_PIXELS:
+        if (im.format or "").upper() == "JPEG":
+            im.draft("RGB", (im.width // 2, im.height // 2))  # decoded at a fraction of its size (1/2, 1/4, 1/8)
+        else:
+            f = int((px / MAX_PIXELS) ** 0.5)  # whole-number reduction while decoding; the exact fit comes below
+            if f >= 2:
+                im = im.reduce(f)
+    fr = im
+    try:
+        fr = ImageOps.exif_transpose(fr)  # returns a transposed copy; EXIF orientation dropped
+    except Exception:  # noqa: BLE001 - broken EXIF must not block ingest
+        fr = fr.copy()
+    if fr.mode in ("RGBA", "LA", "P"):
+        fr = fr.convert("RGBA")
+        bg = Image.new("RGB", fr.size, (255, 255, 255))
+        bg.paste(fr, mask=fr.split()[-1])
+        fr = bg
+    elif fr.mode != "RGB":
+        fr = fr.convert("RGB")
+    if fr.width * fr.height > MAX_PIXELS:
+        s = (MAX_PIXELS / (fr.width * fr.height)) ** 0.5
+        fr = fr.resize((int(fr.width * s), int(fr.height * s)), Image.LANCZOS)
+    return cv2.cvtColor(np.asarray(fr), cv2.COLOR_RGB2BGR)
+
+
+def decode_images(data: bytes) -> list[np.ndarray]:
+    """Every page of an image file (see decode_image). All in memory at once: for small files and tests only."""
+    return [decode_image(data, i) for i in range(image_frame_count(data))]
 
 
 def encode_image(img: np.ndarray, photo: bool) -> tuple[bytes, str]:

@@ -35,8 +35,8 @@ from . import docorient as R
 from . import ocr as O
 from . import pagemodel as PM
 from .recipe import STAGES, add_version, normalize, stage_index
-from .sources import (decode_images, decode_text, encode_image, office_to_pdf, pdf_page_images, pdf_page_kinds,
-                      pdf_page_words, render_pdf_page, render_pdf_scan)
+from .sources import (decode_image, decode_text, encode_image, image_frame_count, office_to_pdf, pdf_page_images,
+                      pdf_page_kinds, pdf_page_words, render_pdf_page, render_pdf_scan)
 
 log = logging.getLogger("soroka.pipeline")
 TIER_RANK = {"high": 0, "medium": 1, "low": 2}
@@ -127,13 +127,15 @@ def _split(db, doc: m.Document, written: list[str]) -> list[int]:
         kind, _ = sniff(fo.filename, data)
         kinds.add(kind)
         if kind == "image":
-            imgs = decode_images(data)
+            n = image_frame_count(data)
             # a single picture is decoded from the received file when needed (load_original): a stored copy was
-            # the whole photo a second time. Frames of a multi-page TIFF are stored (decoding every frame for each
-            # page would be slow).
-            for i, img in enumerate(imgs):
+            # the whole photo a second time. Frames of a multi-page TIFF are stored (finding a frame deep in a large
+            # TIFF for each page would be slow). One frame at a time: never all of them in memory together.
+            for i in range(n):
+                img = decode_image(data, i)
                 page_ids.append(_new_page(db, fo, i, "image", img, fo.mime in PHOTO_MIMES, written,
-                                          store_original=len(imgs) > 1).id)
+                                          store_original=n > 1).id)
+                del img
         elif kind == "text":  # plain text: one page holding the whole text, nothing rendered
             page_ids.append(_new_page(db, fo, 0, "text", None, False, written).id)
         elif kind in ("pdf", "office"):
@@ -220,7 +222,7 @@ def load_original(page: m.Page) -> np.ndarray:
     frames of multi-page TIFFs and pages from older versions have a stored copy (original_key)."""
     if page.original_key is None and (page.file.mime or "").startswith("image/"):
         # a single picture: decoded from the file as received, the same way it was split (EXIF turn, size limit)
-        img = decode_images(storage().get(page.file.blob_key))[page.source_index]
+        img = decode_image(storage().get(page.file.blob_key), page.source_index)
         page.height, page.width = img.shape[:2]
         return img
     if page.original_key is None:
