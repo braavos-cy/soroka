@@ -35,3 +35,11 @@ def test_recovery_code_is_single_use():
     assert use_recovery_code(u, codes[1].upper())  # case does not matter
     assert len(u.recovery_codes) == 2
     assert not use_recovery_code(u, codes[1])
+
+
+def test_bootstrap_refuses_default_and_weak_admin_passwords():
+    from soroka.bootstrap import password_problem
+    assert password_problem("", "admin@example.com") == "not_set"
+    assert password_problem("change-me-admin", "admin@example.com") == "published_default"
+    assert password_problem("abcdefghijklmnop", "admin@example.com") is not None
+    assert password_problem("Tr0ub4dor&3-Horse", "admin@example.com") is None

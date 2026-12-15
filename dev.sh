@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 # first run: create .env with random secrets
 if [ ! -f .env ]; then
   rnd() { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "${1:-24}"; }
-  db=$(rnd); admin=$(rnd 16)
+  db=$(rnd); admin="$(rnd 16)-Ka7"  # the suffix: every character class the password rules ask for
   sed -e "s/change-me-db/$db/g" -e "s/change-me-long-random/$(rnd 40)/" -e "s/change-me-admin/$admin/" \
       .env.example > .env
   echo ">> Created .env — first login: admin@example.com / $admin (also in .env)"
