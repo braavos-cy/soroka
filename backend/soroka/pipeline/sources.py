@@ -306,6 +306,28 @@ def _csv_for_libreoffice(data: bytes) -> tuple[bytes, str]:
     return text.encode("utf-8"), f"--infilter=Text - txt - csv (StarCalc):{ord(csv_separator(text))},34,76,1"
 
 
+# LibreOffice profile settings for converting untrusted files: no content is fetched from the network. A document
+# can link pictures (and other content) by URL, and LibreOffice fetched them while converting: anyone who could send
+# a file made the server call any address it can reach (the database, Redis and API containers included) and told
+# the sender's server when the file was opened. Untrusted links are blocked, and every protocol goes to a proxy
+# that is not there (port 9 on the container itself), in case a link gets past the block.
+_NO_NETWORK = [("/org.openoffice.Office.Common/Security/Scripting", "BlockUntrustedRefererLinks", "true"),
+               ("/org.openoffice.Inet/Settings", "ooInetProxyType", "2"),
+               ("/org.openoffice.Inet/Settings", "ooInetNoProxy", "")] + [
+    ("/org.openoffice.Inet/Settings", f"ooInet{p}Proxy{k}", v)
+    for p in ("HTTP", "HTTPS", "FTP") for k, v in (("Name", "127.0.0.1"), ("Port", "9"))]
+
+
+def _write_profile(profile_dir: str) -> None:
+    os.makedirs(os.path.join(profile_dir, "user"), exist_ok=True)
+    items = "".join(f'<item oor:path="{path}"><prop oor:name="{name}" oor:op="fuse"><value>{value}</value></prop></item>\n'
+                    for path, name, value in _NO_NETWORK)
+    with open(os.path.join(profile_dir, "user", "registrymodifications.xcu"), "w") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8"?>\n<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
+                'xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+                f"{items}</oor:items>\n")
+
+
 def office_to_pdf(data: bytes, filename: str) -> bytes:
     ext = os.path.splitext(filename)[1].lower() or ".bin"
     opts = []
@@ -316,6 +338,7 @@ def office_to_pdf(data: bytes, filename: str) -> bytes:
         src = os.path.join(d, "input" + ext)
         with open(src, "wb") as f:
             f.write(data)
+        _write_profile(os.path.join(d, "profile"))
         prof = f"file://{d}/profile"
         r = subprocess.run(["soffice", f"-env:UserInstallation={prof}", "--headless", "--norestore", *opts,
                             "--convert-to", "pdf", "--outdir", d, src], capture_output=True, timeout=300,
