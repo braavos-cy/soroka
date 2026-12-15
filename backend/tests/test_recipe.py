@@ -30,3 +30,28 @@ def test_large_pages_are_capped_and_bw_stays_bw():
     assert set(np.unique(bw)) <= {0, 255}
     a4 = np.zeros((3508, 2480, 3), np.uint8)
     assert _capped(a4, False) is a4  # already small enough: untouched
+
+
+@pytest.mark.parametrize("stage,value,code", [
+    ("orientation", {"angle": None}, "bad_angle"),
+    ("orientation", {"angle": "x"}, "bad_angle"),
+    ("orientation", {"angle": 90.5}, "bad_angle"),
+    ("deskew", {"angle": float("nan")}, "bad_angle"),
+    ("cleanup", {"mode": "bw", "strength": [1]}, "bad_strength"),
+    ("crop", {"quad": [[0, 0], [1, 0], [1, 1], [0, "inf"]]}, "bad_quad"),
+    ("crop", {"quad": ["ab", "cd", "ef", "gh"]}, "bad_quad"),
+    ("crop", {"polygon": [[0, 0], [1, 0], [1, 1], [0, None]]}, "bad_polygon"),
+    ("dewarp", {"mesh": [1, 2]}, "bad_mesh"),
+    ("dewarp", {"mesh": [[[0, 0], [1, 0]], [[0, 1], [2, 1]]]}, "bad_mesh"),
+])
+def test_bad_edit_values_are_value_errors(stage, value, code):
+    with pytest.raises(ValueError, match=code):
+        apply_edit(default_recipe(), stage, value)
+
+
+def test_good_edit_values_still_work():
+    r = apply_edit(default_recipe(), "crop", {"quad": [[0, 0], ["10", 0], [10, 10], [0, 10]]})
+    assert r["crop"]["quad"][1] == [10.0, 0.0] and r["crop"]["mode"] == "quad"
+    mesh = [[[0, 0], [1, 0]], [[0, 1], [1, 1]]]
+    assert apply_edit(default_recipe(), "dewarp", {"mesh": mesh})["dewarp"]["mesh"] == mesh
+    assert apply_edit(default_recipe(), "orientation", {"angle": 270.0})["orientation"]["angle"] == 270

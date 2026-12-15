@@ -1,6 +1,7 @@
 """Per-page recipe (§5.3.4): output = original + this JSON. Each editable stage has a value and a
 `manual` flag; automatic re-runs never overwrite manual values."""
 import copy
+import math
 
 # in processing order: a re-run from a stage redoes every stage after it (orientation before flattening: the
 # flattening model expects an upright page)
@@ -64,25 +65,47 @@ def stage_index(stage: str) -> int:
     return STAGES.index(stage) if stage in STAGES else 0
 
 
+def _num(x, code: str) -> float:
+    """A finite number from an edit, else ValueError(code): a null, a string or a list there was a TypeError (a 500),
+    and NaN / infinity reached OpenCV and failed the page."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        raise ValueError(code) from None
+    if not math.isfinite(v):
+        raise ValueError(code)
+    return v
+
+
+def _points(pts, code: str, lo: int, hi: int) -> list[list[float]]:
+    if not (isinstance(pts, list) and lo <= len(pts) <= hi and all(isinstance(p, list) and len(p) == 2 for p in pts)):
+        raise ValueError(code)
+    return [[_num(x, code), _num(y, code)] for x, y in pts]
+
+
 def apply_edit(recipe: dict, stage: str, value: dict | None, reset: bool = False) -> dict:
-    """Return a new recipe with a user edit. reset=True returns the stage to automatic."""
+    """Return a new recipe with a user edit. reset=True returns the stage to automatic. A value it cannot use raises
+    ValueError with the error code."""
     r = normalize(recipe)
     if stage not in EDITABLE:
         raise ValueError("stage_not_editable")
     if reset:
         r[stage] = copy.deepcopy(DEFAULT[stage])
         return r
+    if value is not None and not isinstance(value, dict):
+        raise ValueError("bad_value")
     v = dict(value or {})
     if stage == "orientation":
-        v["angle"] = int(v.get("angle", 0)) % 360
-        if v["angle"] not in (0, 90, 180, 270):
+        a = _num(v.get("angle", 0), "bad_angle")
+        if a != int(a) or int(a) % 360 not in (0, 90, 180, 270):
             raise ValueError("bad_angle")
+        v["angle"] = int(a) % 360
     if stage == "deskew":
-        v["angle"] = max(-15.0, min(15.0, float(v.get("angle", 0))))
+        v["angle"] = max(-15.0, min(15.0, _num(v.get("angle", 0), "bad_angle")))
     if stage == "cleanup":
         if v.get("mode") not in ("color", "gray", "bw"):
             raise ValueError("bad_mode")
-        v["strength"] = max(0.0, min(1.0, float(v.get("strength", 1.0))))
+        v["strength"] = max(0.0, min(1.0, _num(v.get("strength", 1.0), "bad_strength")))
     if stage == "crop":
         if v.get("mode") == "none":  # no crop: the whole photo (points of the other modes are kept)
             v = {"mode": "none"}
@@ -95,15 +118,9 @@ def apply_edit(recipe: dict, stage: str, value: dict | None, reset: bool = False
                 raise ValueError("bad_quad")
             v = {"mode": "quad"}
         elif v.get("polygon") is not None:  # page outline
-            pg = v["polygon"]
-            if not (isinstance(pg, list) and 4 <= len(pg) <= 400 and all(isinstance(p, list) and len(p) == 2 for p in pg)):
-                raise ValueError("bad_polygon")
-            v = {"polygon": [[float(x), float(y)] for x, y in pg], "mode": "mask"}
+            v = {"polygon": _points(v["polygon"], "bad_polygon", 4, 400), "mode": "mask"}
         else:
-            q = v.get("quad")
-            if not (isinstance(q, list) and len(q) == 4 and all(len(p) == 2 for p in q)):
-                raise ValueError("bad_quad")
-            v = {"quad": [[float(x), float(y)] for x, y in q], "mode": "quad"}
+            v = {"quad": _points(v.get("quad"), "bad_quad", 4, 4), "mode": "quad"}
         v["method"] = "manual"
     if stage == "dewarp":
         cur = r["dewarp"]
@@ -117,14 +134,13 @@ def apply_edit(recipe: dict, stage: str, value: dict | None, reset: bool = False
         if "mesh" in v and mesh is None:  # back to the model's map
             out.update({"mesh": None, "mesh_edited": False})
         elif mesh is not None:
-            ok = (isinstance(mesh, list) and 2 <= len(mesh) <= 60
-                  and all(isinstance(r, list) and len(r) == len(mesh[0]) and 2 <= len(r) <= 60 for r in mesh)
-                  and all(isinstance(p, list) and len(p) == 2 and all(-0.5 <= float(c) <= 1.5 for c in p)
-                          for r in mesh for p in r))
-            if not ok:
+            if not (isinstance(mesh, list) and 2 <= len(mesh) <= 60 and isinstance(mesh[0], list)
+                    and all(isinstance(row, list) and len(row) == len(mesh[0]) for row in mesh)):
                 raise ValueError("bad_mesh")
-            out.update({"mesh": [[[round(float(x), 5), round(float(y), 5)] for x, y in row] for row in mesh],
-                        "mesh_edited": True})
+            rows = [_points(row, "bad_mesh", 2, 60) for row in mesh]
+            if not all(-0.5 <= c <= 1.5 for row in rows for p in row for c in p):
+                raise ValueError("bad_mesh")
+            out.update({"mesh": [[[round(x, 5), round(y, 5)] for x, y in row] for row in rows], "mesh_edited": True})
         v = out
     if stage == "ocr":
         langs = "+".join(x for x in str(v.get("langs", "rus+eng")).split("+") if x in ("rus", "eng"))
