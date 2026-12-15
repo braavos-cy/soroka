@@ -330,3 +330,16 @@ def test_zip_and_upload_session_ingest(api):
     run_jobs()
     assert api.doc(d)["status"] == "ready"
     assert api.get(f"/api/uploads/{s['id']}").status_code == 404  # the session is gone
+
+
+def test_folder_zip_keeps_subfolders(api):
+    import io
+    import zipfile
+
+    top = api.post("/api/folders", json={"name": "Top"}).json()["id"]
+    sub = api.post("/api/folders", json={"name": "Sub", "parent_id": top}).json()["id"]
+    [a] = api.upload([("a.jpg", document_photo(17))], folder_id=top)
+    [b] = api.upload([("b.jpg", document_photo(18))], folder_id=sub)
+    r = api.post("/api/documents/download-zip", json={"ids": [], "kind": "text", "folder_ids": [top]})
+    names = set(zipfile.ZipFile(io.BytesIO(r.content)).namelist())
+    assert names == {f"Top/Sub/{b}_b.jpg.txt", f"Top/{a}_a.jpg.txt"}

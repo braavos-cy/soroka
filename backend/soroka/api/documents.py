@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import threading
 import time
 import zipfile
 from dataclasses import dataclass
@@ -805,14 +806,18 @@ def _zip_entries(db: DB, body: ZipIn, add) -> None:
         for fid in dict.fromkeys(body.folder_ids):
             if fid not in folders:
                 continue
-            for sub in subtree_ids(db, fid):  # each subfolder as a folder in the zip: "Selected/Sub/…"
+            subs = subtree_ids(db, fid)
+            in_sub: dict[int, list[m.Document]] = {}  # the whole tree's documents in one query
+            for d in db.query(m.Document).filter(m.Document.folder_id.in_(subs), m.Document.trashed_at.is_(None),
+                                                 m.Document.status != "rejected").order_by(m.Document.id):
+                in_sub.setdefault(d.folder_id, []).append(d)
+            for sub in subs:  # each subfolder as a folder in the zip: "Selected/Sub/…"
                 parts, f = [], folders[sub]
                 while f.id != fid:
                     parts.append(f.name)
                     f = folders[f.parent_id]
                 prefix = "/".join(_safe_name(n) for n in [folders[fid].name, *reversed(parts)]) + "/"
-                for d in db.query(m.Document).filter(m.Document.folder_id == sub, m.Document.trashed_at.is_(None),
-                                                     m.Document.status != "rejected").all():
+                for d in in_sub.get(sub, []):
                     add(d, prefix)
 
 
@@ -912,6 +917,12 @@ def _unique_name(name: str, used: set[str]) -> str:
 
 
 # ---------------------------------------------------------------- pages
+# Pictures the API draws itself (a scanned PDF page at full size, the page before flattening, an original's
+# thumbnail): up to a few hundred MB of memory and a second of CPU each. At most this many at once: a viewer
+# paging quickly through a long scan had every request thread drawing at once, beyond the container's memory.
+_DRAW = threading.BoundedSemaphore(2)
+
+
 def _get_page(db: DB, page_id: int, lock: bool = False) -> m.Page:
     """lock: for a change, the page row is locked before anything else is written (see recipe.add_version)."""
     if lock:
@@ -929,13 +940,14 @@ def _original_thumb(pg: m.Page) -> str:
     from ..pipeline.runner import load_original
     key = f"pages/{pg.id}/original-thumb.jpg"
     if not storage().exists(key):
-        img = load_original(pg)
-        if img is None:
-            raise HTTPException(404, "not_ready")
-        h, w = img.shape[:2]
-        s = 400 / max(h, w)
-        if s < 1:
-            img = cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
+        with _DRAW:
+            img = load_original(pg)
+            if img is None:
+                raise HTTPException(404, "not_ready")
+            h, w = img.shape[:2]
+            s = 400 / max(h, w)
+            if s < 1:
+                img = cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA)
         storage().put(key, cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes())
     return key
 
@@ -945,8 +957,9 @@ def _drawn_original(pg: m.Page) -> Response:
     import cv2
 
     from ..pipeline.runner import load_original
-    img = load_original(pg)
-    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    with _DRAW:
+        img = load_original(pg)
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])
     return Response(buf.tobytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
@@ -995,11 +1008,12 @@ def flatten_source(page_id: int, p: Principal = Depends(ui_user), db: DB = Depen
     rec = db.get(m.Recipe, pg.current_recipe_id) if pg.current_recipe_id else None
     if pg.kind != "image":
         raise HTTPException(404, "not_ready")
-    img = page_base_image(pg, rec.data if rec else {})
-    scale = min(1.0, 2000 / max(img.shape[:2]))
-    if scale < 1:
-        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    with _DRAW:
+        img = page_base_image(pg, rec.data if rec else {})
+        scale = min(1.0, 2000 / max(img.shape[:2]))
+        if scale < 1:
+            img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 88])
     return Response(buf.tobytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
 
 
