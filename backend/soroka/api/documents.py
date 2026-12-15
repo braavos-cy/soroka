@@ -26,8 +26,8 @@ from ..jobs import enqueue_document, enqueue_finalize, enqueue_page
 from ..pdfout import has_pdf, write_pdf
 from ..pipeline.control import reject, resume_processing, stop_page, stop_processing_many, worst
 from ..pipeline.recipe import add_version, apply_edit, default_recipe, lock_page, normalize
-from ..search import (HIT_PARTS, build_tsquery, current_page_ids, exact_filters, exact_hit_filter, headlines_by_part,
-                      index_document, locate_hits, merge_hits, phrase_match, rank, split_hits)
+from ..search import (HIT_PARTS, build_tsquery, current_page_ids, documents_with_page, exact_filters, exact_hit_filter,
+                      headlines_by_part, index_document, locate_hits, merge_hits, phrase_match, rank, split_hits)
 from ..purge import purge
 from ..security import new_token
 from ..storage import storage
@@ -165,7 +165,7 @@ class DocFilters:
         elif self.view == "rejected":
             qry = qry.filter(m.Document.trashed_at.is_(None), m.Document.status == "rejected")
         else:
-            qry = qry.filter(m.Document.trashed_at.is_(None), m.Document.status != "rejected")
+            qry = qry.filter(m.Document.listed)
         if self.folder_id is not None:
             qry = qry.filter(m.Document.folder_id.in_(subtree_ids(db, self.folder_id) if self.subfolders
                                                       else [self.folder_id]))
@@ -284,8 +284,7 @@ def suggest(field: str, q: str = "", limit: int = Query(20, ge=1, le=100), p: Pr
             db: DB = Depends(get_db)):
     """Values offered by the Sender and Chat filters while typing: those present on (non-trashed, non-rejected)
     documents that contain the typed text, most used first, with how many documents each has."""
-    alive = and_(m.Document.ingest_event_id == m.IngestEvent.id, m.Document.trashed_at.is_(None),
-                 m.Document.status != "rejected")
+    alive = and_(m.Document.ingest_event_id == m.IngestEvent.id, m.Document.listed)
     n = func.count(m.Document.id.distinct())
     if field == "chat":
         qry = db.query(m.IngestEvent.chat_name, n).join(m.Document, alive).filter(m.IngestEvent.chat_name != "")
@@ -320,7 +319,7 @@ def suggest(field: str, q: str = "", limit: int = Query(20, ge=1, le=100), p: Pr
         fids = func.jsonb_array_elements_text(m.Document.source_file_ids).table_valued("value").lateral()
         rows = (db.query(_file_ext, n).select_from(m.Document).join(fids, true())
                 .join(m.FileOriginal, m.FileOriginal.id == cast(fids.c.value, Integer))
-                .filter(m.Document.trashed_at.is_(None), m.Document.status != "rejected", _file_ext != "")
+                .filter(m.Document.listed, _file_ext != "")
                 .group_by(_file_ext).order_by(n.desc(), _file_ext).limit(limit).all())
         return [{"value": e, "label": e.upper(), "count": c} for e, c in rows]
     raise HTTPException(400, "bad_field")
@@ -355,7 +354,7 @@ def _check_editable(d: m.Document) -> None:
 
 def _check_page_editable(db: DB, pg: m.Page) -> None:
     """A page is edited through its documents: refused when every document holding it is trashed or rejected."""
-    docs = _docs_with_page(db, pg.id)
+    docs = documents_with_page(db, pg.id)
     if docs and all(read_only(d) for d in docs):
         raise HTTPException(409, "document_read_only")
 
@@ -797,8 +796,7 @@ def _zip_entries(db: DB, body: ZipIn, add) -> None:
                 continue
             subs = subtree_ids(db, fid)
             in_sub: dict[int, list[m.Document]] = {}  # the whole tree's documents in one query
-            for d in db.query(m.Document).filter(m.Document.folder_id.in_(subs), m.Document.trashed_at.is_(None),
-                                                 m.Document.status != "rejected").order_by(m.Document.id):
+            for d in db.query(m.Document).filter(m.Document.folder_id.in_(subs), m.Document.listed).order_by(m.Document.id):
                 in_sub.setdefault(d.folder_id, []).append(d)
             for sub in subs:  # each subfolder as a folder in the zip: "Selected/Sub/…"
                 parts, f = [], folders[sub]
@@ -1035,11 +1033,6 @@ def page_structure(page_id: int, p: Principal = Depends(ui_user), db: DB = Depen
     return Response(storage().get(pg.words_key), media_type="application/json")
 
 
-def _docs_with_page(db: DB, page_id: int) -> list[m.Document]:
-    return db.query(m.Document).join(m.DocumentVersion, m.DocumentVersion.id == m.Document.current_version_id) \
-        .filter(m.DocumentVersion.page_ids.op("@>")(func.jsonb_build_array(page_id))).all()
-
-
 class EditIn(BaseModel):
     stage: str
     value: dict | None = None
@@ -1077,7 +1070,7 @@ def edit_page(page_id: int, body: EditIn, request: Request, p: Principal = Depen
         db.commit()
         _apply_acceptance(db, pg, "non_document", p)
         stop_page(db, pg)
-        for d in _docs_with_page(db, pg.id):
+        for d in documents_with_page(db, pg.id):
             enqueue_finalize(d.id, "default")  # this may have been the last page the document waited for
         return {"ok": True, "warnings": warnings}
     pg.status = "queued"
@@ -1089,7 +1082,7 @@ def edit_page(page_id: int, body: EditIn, request: Request, p: Principal = Depen
 
 
 def _apply_acceptance(db: DB, pg: m.Page, value: str, p: Principal) -> None:
-    for d in _docs_with_page(db, pg.id):
+    for d in documents_with_page(db, pg.id):
         if value == "document" and d.status == "rejected":
             db.query(m.RejectedItem).filter_by(document_id=d.id).delete()
             d.status = "processing"
@@ -1152,7 +1145,7 @@ def review_page(page_id: int, body: ReviewIn, p: Principal = Depends(ui_user), d
                                    user_choice=st.get("auto"), scores={"tier": st.get("tier"), "accepted": True},
                                    user_id=p.user_id))
     db.flush()
-    for d in _docs_with_page(db, pg.id):
+    for d in documents_with_page(db, pg.id):
         ids = current_page_ids(db, d)
         pages = db.query(m.Page).filter(m.Page.id.in_(ids)).all()
         d.needs_review = any(x.tier == "low" and not x.reviewed for x in pages)

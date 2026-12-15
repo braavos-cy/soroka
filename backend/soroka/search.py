@@ -151,6 +151,12 @@ def current_page_ids(db: DB, doc: m.Document) -> list[int]:
     return list(v.page_ids) if v else []
 
 
+def documents_with_page(db: DB, page_id: int) -> list[m.Document]:
+    """The documents whose current version contains the page (a page can be in several: a split, a combine)."""
+    return db.query(m.Document).join(m.DocumentVersion, m.DocumentVersion.id == m.Document.current_version_id) \
+        .filter(m.DocumentVersion.page_ids.op("@>")(func.jsonb_build_array(page_id))).all()
+
+
 FUZZY_MIN_SIMILARITY = 0.3  # pg_trgm's default: уплоты -> уплаты is about 0.33
 
 

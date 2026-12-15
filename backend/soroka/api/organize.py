@@ -26,7 +26,7 @@ def subtree_ids(db: DB, folder_id: int) -> list[int]:
 @router.get("/folders")
 def list_folders(p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     counts = dict(db.query(m.Document.folder_id, func.count()).filter(
-        m.Document.trashed_at.is_(None), m.Document.status != "rejected").group_by(m.Document.folder_id).all())
+        m.Document.listed).group_by(m.Document.folder_id).all())
     tags: dict[int, list[int]] = {}
     for fid, tid in db.query(m.FolderTag.folder_id, m.FolderTag.tag_id).order_by(m.FolderTag.tag_id).all():
         tags.setdefault(fid, []).append(tid)
@@ -125,8 +125,7 @@ def delete_folder(fid: int, request: Request, confirm: bool = False, p: Principa
     if not confirm:
         # what the folder list counts: rejected documents are not in it (and are not trashed with the folder)
         active = db.query(func.count(m.Document.id)).filter(m.Document.folder_id.in_(ids),
-                                                            m.Document.trashed_at.is_(None),
-                                                            m.Document.status != "rejected").scalar()
+                                                            m.Document.listed).scalar()
         if active or len(ids) > 1:
             raise HTTPException(409, f"not_empty:{active}")
     return {"trashed": delete_folders(db, p, client_ip(request), [fid])}
@@ -140,7 +139,7 @@ def delete_folders(db: DB, p: Principal, ip: str | None, fids: list[int]) -> int
     trees = {f.id: set(subtree_ids(db, f.id)) for f in folders}
     ids = set().union(*trees.values()) if trees else set()
     docs = db.query(m.Document).filter(m.Document.folder_id.in_(ids or [-1])).all()
-    active = [d for d in docs if d.trashed_at is None and d.status != "rejected"]
+    active = [d for d in docs if d.listed]
     trashed_in = {g: sum(1 for d in active if d.folder_id in t) for g, t in trees.items()}  # for the audit log
     for d in docs:
         d.folder_id = None
@@ -175,14 +174,14 @@ def folder_doc_ids(db: DB, fids: list[int]) -> list[int]:
     """Every listed document (not trashed, not rejected) in the folders and their subfolders."""
     ids = {i for fid in fids for i in subtree_ids(db, fid)}
     return [d for (d,) in db.query(m.Document.id).filter(m.Document.folder_id.in_(ids or [-1]),
-            m.Document.trashed_at.is_(None), m.Document.status != "rejected").all()]
+                                                             m.Document.listed).all()]
 
 
 # ---------------------------------------------------------------- tags
 @router.get("/tags")
 def list_tags(p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     counts = dict(db.query(m.DocumentTag.tag_id, func.count()).join(m.Document).filter(
-        m.Document.trashed_at.is_(None), m.Document.status != "rejected").group_by(m.DocumentTag.tag_id).all())
+        m.Document.listed).group_by(m.DocumentTag.tag_id).all())
     return [{"id": t.id, "name": t.name, "color": t.color, "count": counts.get(t.id, 0)}
             for t in db.query(m.Tag).order_by(m.Tag.name).all()]
 

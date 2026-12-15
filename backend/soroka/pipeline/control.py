@@ -13,7 +13,7 @@ from .. import models as m
 from .. import reactions
 from ..db import SessionLocal, now
 from ..jobs import enqueue_document, enqueue_page
-from ..search import current_page_ids, index_document
+from ..search import current_page_ids, documents_with_page, index_document
 from .recipe import normalize
 
 log = logging.getLogger("soroka.pipeline")
@@ -105,13 +105,6 @@ def halted(doc: m.Document | None) -> bool:
     return doc is None or doc.trashed_at is not None or doc.status == "rejected"
 
 
-def docs_of_page(db, page_id: int) -> list[m.Document]:
-    ids = [r[0] for r in db.execute(sa_text(
-        "SELECT d.id FROM document d JOIN document_version v ON v.id = d.current_version_id "
-        "WHERE v.page_ids @> jsonb_build_array(CAST(:p AS int))"), {"p": page_id}).all()]
-    return [db.get(m.Document, i) for i in ids]
-
-
 def _cancel_jobs(page_ids: set[int], doc_ids: set[int] = frozenset()) -> None:
     """Remove waiting jobs for these pages (and the documents' split jobs) from the queues and kill running ones.
     Killing ends the worker's DB transaction, which releases its lock on the page row.
@@ -185,7 +178,7 @@ def fail_orphaned_pages(db) -> int:
         log.error("page %s: processing stopped without a result (the job's process died)", p.id)
         p.status, p.tier = "error", "low"
         p.error = "Processing stopped unexpectedly (the worker process crashed or was stopped). Run it again."
-        doc_ids |= {d.id for d in docs_of_page(db, p.id)}
+        doc_ids |= {d.id for d in documents_with_page(db, p.id)}
     db.commit()
     for d in doc_ids:
         finalize_document(d)

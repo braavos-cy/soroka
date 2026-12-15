@@ -24,13 +24,14 @@ from ..config import settings
 from ..db import SessionLocal
 from ..formats import sniff
 from ..jobs import enqueue_page
+from ..search import documents_with_page
 from ..storage import storage
 from . import cv as C
 from . import docclass as D
 from . import docorient as R
 from . import ocr as O
 from . import pagemodel as PM
-from .control import docs_of_page, finalize_document, force_saved, halted, marked_non_document, worst
+from .control import finalize_document, force_saved, halted, marked_non_document, worst
 from .recipe import STAGES, add_version, normalize, stage_index
 from .sources import (decode_image, decode_text, encode_image, image_frame_count, office_to_pdf, pdf_page_images,
                       pdf_page_kinds, pdf_page_words, render_pdf_page, render_pdf_scan)
@@ -986,7 +987,7 @@ def process_page_job(page_id: int, from_stage: str) -> None:
         p = db.get(m.Page, page_id)
         if p is None:
             return
-        docs = docs_of_page(db, page_id)
+        docs = documents_with_page(db, page_id)
         if docs and all(halted(d) for d in docs):  # trashed / rejected meanwhile: resume will pick it up
             if p.status != "ready":
                 p.status = "stopped"

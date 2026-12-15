@@ -20,3 +20,17 @@ def test_original_locks_are_bounded_and_ordered():
     one = _DB()
     lock_originals(one, ["ab" * 32, "ab" * 32])
     assert len(one.keys) == 1
+
+
+def test_listed_documents():
+    from datetime import datetime
+
+    from sqlalchemy.dialects import postgresql
+
+    from soroka import models as m
+
+    assert m.Document(status="ready").listed
+    assert not m.Document(status="rejected").listed
+    assert not m.Document(status="ready", trashed_at=datetime.now()).listed
+    sql = str(m.Document.listed.compile(dialect=postgresql.dialect()))
+    assert "trashed_at IS NULL" in sql and "status !=" in sql

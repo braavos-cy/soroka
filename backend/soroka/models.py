@@ -4,7 +4,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text,
-                        UniqueConstraint, Computed, text)
+                        UniqueConstraint, Computed, and_, text)
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -276,6 +277,16 @@ class Document(Base):
 
     tags: Mapped[list[Tag]] = relationship(secondary="document_tag", lazy="selectin")
     ingest_event: Mapped[IngestEvent | None] = relationship(lazy="joined")
+
+    @hybrid_property
+    def listed(self) -> bool:
+        """In the library: neither in Trash nor in Rejected (what folder and tag counts, lists and zips include)."""
+        return self.trashed_at is None and self.status != "rejected"
+
+    @listed.inplace.expression
+    @classmethod
+    def _listed_expression(cls):
+        return and_(cls.trashed_at.is_(None), cls.status != "rejected")
 
     __table_args__ = (Index("ix_document_search", "search_vector", postgresql_using="gin"),
                       Index("ix_document_source_files", "source_file_ids", postgresql_using="gin",
