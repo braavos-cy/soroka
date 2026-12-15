@@ -125,7 +125,9 @@ class ContextIn(BaseModel):
 @router.post("/ingest/{event_id}/context")
 def append_context(event_id: int, body: ContextIn, p: Principal = Depends(connector), db: DB = Depends(get_db)):
     """Bots append the 'after' part of the context window as messages arrive."""
-    ev = db.get(m.IngestEvent, event_id)
+    # locked: messages arriving together append at the same time, and each wrote back the list it had read (all but
+    # one were lost)
+    ev = db.get(m.IngestEvent, event_id, with_for_update=True)
     if ev is None:
         raise HTTPException(404)
     seen = {c.get("id") for c in ev.context or []}

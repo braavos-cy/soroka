@@ -51,14 +51,25 @@ def normalize(data: dict | None) -> dict:
 
 
 def add_version(db, page, data: dict, created_by: int | None = None, note: str = ""):
-    """Store `data` as the page's next recipe version and make it the current one (flushed, not committed)."""
+    """Store `data` as the page's next recipe version and make it the current one (flushed, not committed).
+
+    The page row is locked until the commit, so two writers never take the same number (an edit and a page job
+    finishing at the same moment did, and the edit failed). Callers that write anything else about the page first
+    lock it first (lock_page): taken in different orders, the locks of two writers could deadlock."""
     from .. import models as m  # here: the rest of this module is plain data, used without a database too
+    lock_page(db, page.id)
     last = db.query(m.Recipe.version).filter_by(page_id=page.id).order_by(m.Recipe.version.desc()).first()
     r = m.Recipe(page_id=page.id, version=last[0] + 1 if last else 1, data=data, created_by=created_by, note=note)
     db.add(r)
     db.flush()
     page.current_recipe_id = r.id
     return r
+
+
+def lock_page(db, page_id: int) -> None:
+    """Lock a page's row until the transaction ends (see add_version)."""
+    from sqlalchemy import text
+    db.execute(text("SELECT id FROM page WHERE id = :i FOR UPDATE"), {"i": page_id})
 
 
 def stage_index(stage: str) -> int:

@@ -176,6 +176,7 @@ class PageRun:
         # ones (removed only once the new ones are committed: a failed run keeps the page's last good result)
         self.written: list[str] = []
         self.garbage: list[str] = []
+        self.pending_candidates: dict[str, list[m.StageCandidate]] = {}
 
     def replace_files(self, page: m.Page) -> None:
         """The page's current output files are about to be replaced: delete them once this run is committed (or
@@ -208,11 +209,17 @@ class PageRun:
         self.stages.setdefault(stage, {})["auto"] = value
 
     def candidates(self, stage: str, cands: list[C.Candidate], chosen: C.Candidate | None):
-        self.db.query(m.StageCandidate).filter_by(page_id=self.page.id, stage=stage).delete()
-        for c in cands:
-            self.db.add(m.StageCandidate(page_id=self.page.id, stage=stage, method=c.method, params=c.value,
-                                         score=c.score, signals=c.signals, chosen=c is chosen, chosen_by="auto",
-                                         run_id=self.run_id, pipeline_version=settings().pipeline_version))
+        """Kept with the run and written with its result (write_candidates): nothing is written to the database
+        while the run works, so no row of the page is locked meanwhile (see process_page)."""
+        self.pending_candidates[stage] = [
+            m.StageCandidate(page_id=self.page.id, stage=stage, method=c.method, params=c.value, score=c.score,
+                             signals=c.signals, chosen=c is chosen, chosen_by="auto", run_id=self.run_id,
+                             pipeline_version=settings().pipeline_version) for c in cands]
+
+    def write_candidates(self) -> None:
+        for stage, rows in self.pending_candidates.items():
+            self.db.query(m.StageCandidate).filter_by(page_id=self.page.id, stage=stage).delete()
+            self.db.add_all(rows)
 
 
 def load_original(page: m.Page) -> np.ndarray:
@@ -243,20 +250,26 @@ def process_page(db, page: m.Page, from_stage: str = "quality", forced: bool = F
     db.commit()
     run = None
     try:
-        run = PageRun(db, page, from_stage)
-        if page.kind == "pdf_text":
-            _process_text_page(db, page, run)
-        elif page.kind == "text":
-            _process_plain_text_page(page, run)
-        else:
-            _process_image_page(db, page, run, forced)
-        # row lock from here to the commit: an edit (or another job for this page) waits, and one that came in
-        # while this run worked is seen. Two runs of one page (two quick edits) used to both commit, the older one
-        # last: the newer edit was lost, or both added the same recipe version number and the page failed.
-        current = db.execute(sa_text("SELECT current_recipe_id FROM page WHERE id = :i FOR UPDATE"),
-                             {"i": page.id}).scalar()
+        # Nothing is written while the run works (no autoflush of the page's changed fields, candidates kept with
+        # the run): a write locked the page row for the whole run (seconds to minutes), every edit of the page
+        # waited that long, and an edit and the run each holding one lock the other wanted ended in a deadlock.
+        with db.no_autoflush:
+            run = PageRun(db, page, from_stage)
+            if page.kind == "pdf_text":
+                _process_text_page(db, page, run)
+            elif page.kind == "text":
+                _process_plain_text_page(page, run)
+            else:
+                _process_image_page(db, page, run, forced)
+            # the page row locked from here to the commit, before anything is written (edits take the same lock
+            # first, see add_version): an edit (or another job for this page) waits, and one that came in while this
+            # run worked is seen. Two runs of one page (two quick edits) used to both commit, the older one last:
+            # the newer edit was lost, or both added the same recipe version number and the page failed.
+            current = db.execute(sa_text("SELECT current_recipe_id FROM page WHERE id = :i FOR UPDATE"),
+                                 {"i": page.id}).scalar()
         if current != run.recipe_id:
             raise _Superseded()
+        run.write_candidates()
         page.stages = run.stages
         if json.dumps(run.recipe, sort_keys=True) != run.old_recipe:
             add_version(db, page, run.recipe, note="auto")

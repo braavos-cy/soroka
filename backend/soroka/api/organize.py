@@ -193,6 +193,12 @@ def _clean_tag(name: str) -> str:
     return "/".join(p.strip() for p in name.split("/") if p.strip())[:300]
 
 
+def _lock_tag_names(db: DB) -> None:
+    """Tag names are unique ignoring case, which the database does not enforce: two requests creating "Tax" and
+    "tax" (or the same name twice, which failed with a server error) at once are taken one after the other."""
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('tag-names', 0))"))
+
+
 def _check_tag_len(db: DB, name: str) -> None:
     if len(name) > appsettings.get(db, "tag_max_length"):
         raise HTTPException(400, "tag_too_long")
@@ -204,6 +210,7 @@ def create_tag(body: TagIn, request: Request, p: Principal = Depends(ui_user), d
     if not name:
         raise HTTPException(400, "name_required")
     _check_tag_len(db, name)
+    _lock_tag_names(db)
     if db.query(m.Tag).filter(func.lower(m.Tag.name) == name.lower()).first():
         raise HTTPException(409, "tag_exists")
     t = m.Tag(name=name, color=body.color[:20])
@@ -248,6 +255,7 @@ def update_tag(tid: int, body: TagPatch, request: Request, p: Principal = Depend
         if not new:
             raise HTTPException(400, "name_required")
         old = t.name
+        _lock_tag_names(db)
         # children of a hierarchical tag are renamed with it: finance/* -> money/*
         children = db.query(m.Tag).filter(m.Tag.name.startswith(old + "/", autoescape=True)).all()
         renamed = {t.id: new, **{ch.id: new + ch.name[len(old):] for ch in children}}

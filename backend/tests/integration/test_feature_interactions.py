@@ -246,3 +246,43 @@ def test_purge_deletes_files_only_once_committed(api):
         purge(db, db.get(m.Document, twin))
         db.commit()
     assert not storage().exists(blob)
+
+
+# ---------------------------------------------------------------- edits while the page is being processed
+def test_an_edit_during_a_page_run_neither_waits_nor_fails(api, monkeypatch):
+    """A page job wrote to the page row early in its run and so held it locked: an edit waited until the run was
+    done, and an edit and the run's own new recipe version could take the same number (the edit failed)."""
+    import threading
+    import time
+
+    from soroka.pipeline import runner
+
+    [d] = api.upload([("edit.jpg", document_photo(14))])
+    run_jobs()
+    pid = api.doc(d)["pages"][0]["id"]
+    slow = runner._consistency_stage
+    inside = threading.Event()
+
+    def consistency_slowly(db, *a):
+        out = slow(db, *a)
+        db.query(m.Setting).first()  # any read: it wrote the page's new outputs to its row first (autoflush)
+        inside.set()
+        time.sleep(3)
+        return out
+
+    monkeypatch.setattr(runner, "_consistency_stage", consistency_slowly)
+    assert api.post(f"/api/documents/{d}/reprocess").status_code == 200
+    worker = threading.Thread(target=runner.process_page_job, args=(pid, "quality"))  # the job queued above
+    worker.start()
+    assert inside.wait(120)  # the run is in its slow stage now
+    t0 = time.monotonic()
+    r = api.post(f"/api/pages/{pid}/edit", json={"stage": "orientation", "value": {"angle": 90}})
+    waited = time.monotonic() - t0
+    worker.join()
+    assert r.status_code == 200, r.text
+    assert waited < 1.0, f"the edit waited {waited:.1f}s for the page run"
+    run_jobs()
+    page = api.page(pid)
+    assert page["status"] == "ready" and page["recipe"]["orientation"] == {"angle": 90, "manual": True}
+    versions = [h["version"] for h in page["history"]]
+    assert versions == sorted(set(versions))

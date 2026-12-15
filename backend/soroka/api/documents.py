@@ -23,7 +23,7 @@ from ..db import SessionLocal, contains_pattern, get_db, now
 from ..deps import Principal, admin_reauth, audit, client_ip, ui_user
 from ..jobs import enqueue_document, enqueue_finalize, enqueue_page
 from ..pdfout import has_pdf, write_pdf
-from ..pipeline.recipe import add_version, apply_edit, default_recipe, normalize
+from ..pipeline.recipe import add_version, apply_edit, default_recipe, lock_page, normalize
 from ..search import (HIT_PARTS, build_tsquery, current_page_ids, exact_filters, exact_hit_filter, headlines_by_part,
                       index_document, locate_hits, merge_hits, phrase_match, rank, split_hits)
 from ..purge import purge
@@ -579,6 +579,7 @@ def _rescue(db: DB, d: m.Document, p: Principal) -> list[int]:
     # every sibling as well (none of them could be rejected any more)
     redo = []
     for pid in current_page_ids(db, d):
+        lock_page(db, pid)  # before the correction is written (see add_version)
         pg = db.get(m.Page, pid)
         rec = db.get(m.Recipe, pg.current_recipe_id) if pg.current_recipe_id else None
         acc = (pg.stages or {}).get("acceptance", {})
@@ -909,7 +910,10 @@ def _unique_name(name: str, used: set[str]) -> str:
 
 
 # ---------------------------------------------------------------- pages
-def _get_page(db: DB, page_id: int) -> m.Page:
+def _get_page(db: DB, page_id: int, lock: bool = False) -> m.Page:
+    """lock: for a change, the page row is locked before anything else is written (see recipe.add_version)."""
+    if lock:
+        lock_page(db, page_id)
     pg = db.get(m.Page, page_id)
     if pg is None:
         raise HTTPException(404)
@@ -1040,7 +1044,7 @@ class EditIn(BaseModel):
 @router.post("/pages/{page_id}/edit")
 def edit_page(page_id: int, body: EditIn, request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     """Change one stage in the recipe; downstream automatic stages re-run, manual ones are kept."""
-    pg = _get_page(db, page_id)
+    pg = _get_page(db, page_id, lock=True)
     _check_page_editable(db, pg)
     if pg.kind != "image" and body.stage not in ("ocr",):
         raise HTTPException(400, "not_editable_for_text_page")
@@ -1099,7 +1103,7 @@ class GotoIn(BaseModel):
 @router.post("/pages/{page_id}/recipe/goto")
 def goto_recipe(page_id: int, body: GotoIn, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     """Undo/redo: move the current pointer to another recipe version and re-render."""
-    pg = _get_page(db, page_id)
+    pg = _get_page(db, page_id, lock=True)
     _check_page_editable(db, pg)
     r = db.query(m.Recipe).filter_by(page_id=pg.id, version=body.version).one_or_none()
     if r is None:
@@ -1120,7 +1124,7 @@ def goto_recipe(page_id: int, body: GotoIn, p: Principal = Depends(ui_user), db:
 @router.post("/pages/{page_id}/reset")
 def reset_page(page_id: int, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     """Reset to automatic: new recipe version with every stage automatic."""
-    pg = _get_page(db, page_id)
+    pg = _get_page(db, page_id, lock=True)
     _check_page_editable(db, pg)
     add_version(db, pg, default_recipe(), p.user_id, "reset_all")
     pg.status = "queued"
@@ -1135,7 +1139,7 @@ class ReviewIn(BaseModel):
 
 @router.post("/pages/{page_id}/review")
 def review_page(page_id: int, body: ReviewIn, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
-    pg = _get_page(db, page_id)
+    pg = _get_page(db, page_id, lock=True)
     _check_page_editable(db, pg)
     pg.reviewed = body.action == "accept"
     for stage, st in (pg.stages or {}).items():
