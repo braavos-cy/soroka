@@ -938,10 +938,14 @@ def finalize_document(document_id: int) -> None:
         if doc is None or doc.current_version_id is None or doc.trashed_at is not None or doc.status == "stopped":
             return
         v = db.get(m.DocumentVersion, doc.current_version_id)
-        pages = [db.get(m.Page, pid, populate_existing=True) for pid in v.page_ids]
-        pages = [p for p in pages if p]
-        if any(p.status in ("queued", "processing") for p in pages):
+        # one cheap question first: every page job of a document calls this, and all but the last find pages still
+        # to do. Loading every page one query each before asking made a long document cost pages² queries (90 000
+        # for 300 pages), all under this lock.
+        if db.query(m.Page.id).filter(m.Page.id.in_(v.page_ids or [-1]),
+                                      m.Page.status.in_(("queued", "processing"))).first() is not None:
             return  # another job will finalize
+        by_id = {p.id: p for p in db.query(m.Page).filter(m.Page.id.in_(v.page_ids or [-1])).populate_existing()}
+        pages = [by_id[pid] for pid in v.page_ids if pid in by_id]
         doc.page_count = len(pages)
         doc.content = "\n\f\n".join(p.text or "" for p in pages)
         doc.tier = worst(p.tier for p in pages)
@@ -951,7 +955,7 @@ def finalize_document(document_id: int) -> None:
         errors = [p for p in pages if p.status == "error"]
 
         forced = _forced(doc)
-        manual = {p.id: _manual_acceptance(db, p) for p in pages}  # one recipe read per page
+        manual = _manual_acceptances(db, pages)
         accept = [("non_document" if manual[p.id] == "non_document" else
                    ((p.stages or {}).get("acceptance", {}).get("info", {}) or {}).get("value")) for p in pages
                   if p.kind == "image"]
@@ -983,7 +987,9 @@ def finalize_document(document_id: int) -> None:
 
 def _reject(db, doc: m.Document, reason: str) -> None:
     doc.status = "rejected"
-    size = sum(fo.size for fo in (db.get(m.FileOriginal, f) for f in doc.source_file_ids) if fo)
+    from sqlalchemy import func
+    size = db.query(func.coalesce(func.sum(m.FileOriginal.size), 0)).filter(
+        m.FileOriginal.id.in_(doc.source_file_ids or [-1])).scalar()
     days = appsettings.get(db, "rejected_days")
     ri = db.query(m.RejectedItem).filter_by(document_id=doc.id).one_or_none()
     if ri is None:
@@ -1231,6 +1237,17 @@ def stop_page(db, page: m.Page) -> None:
     db.commit()
 
 
+def _manual_acceptances(db, pages: list[m.Page]) -> dict[int, str | None]:
+    """page id -> _manual_acceptance, the recipes read in one query."""
+    recs = {r.id: r.data for r in db.query(m.Recipe).filter(
+        m.Recipe.id.in_([p.current_recipe_id for p in pages if p.current_recipe_id] or [-1]))}
+    out = {}
+    for p in pages:
+        acc = normalize(recs.get(p.current_recipe_id) or {})["acceptance"]
+        out[p.id] = acc.get("value") if acc.get("manual") else None
+    return out
+
+
 def _manual_acceptance(db, page: m.Page) -> str | None:
     """What the user set the page to (document / non_document / …), or None when it is automatic."""
     rec = db.get(m.Recipe, page.current_recipe_id) if page.current_recipe_id else None
@@ -1292,8 +1309,9 @@ def process_document(document_id: int) -> None:
             if halted(doc):  # trashed / rejected while splitting
                 db.commit()
                 return
-            todo = [p for p in (db.get(m.Page, pid) for pid in v.page_ids)
-                    if p is not None and (p.status != "ready" or p.pipeline_version != settings().pipeline_version)]
+            by_id = {p.id: p for p in db.query(m.Page).filter(m.Page.id.in_(v.page_ids or [-1]))}
+            todo = [by_id[pid] for pid in v.page_ids if pid in by_id
+                    and (by_id[pid].status != "ready" or by_id[pid].pipeline_version != settings().pipeline_version)]
             # one job per page: every worker (one per core) takes pages, so a long document uses all CPUs;
             # the last page job to finish finalizes the document (finalize_document waits for queued pages)
             for p in todo:

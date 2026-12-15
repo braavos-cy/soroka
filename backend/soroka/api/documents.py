@@ -626,8 +626,10 @@ def _mark_reprocess(db: DB, d: m.Document) -> list[tuple[str, int]]:
     if not pids:
         d.status = "queued"
         return [("document", d.id)]
-    for pid in pids:
-        db.get(m.Page, pid).status = "queued"
+    # one statement for all pages (one query each made reprocessing a large folder take minutes); updated_at is
+    # what the scheduler goes by when it looks for work without a job
+    db.query(m.Page).filter(m.Page.id.in_(pids)).update({"status": "queued", "updated_at": now()},
+                                                         synchronize_session=False)
     d.status = "processing"
     return [("page", pid) for pid in pids]
 
