@@ -23,13 +23,20 @@ def contains_pattern(s: str) -> str:
     return "%" + s.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
+LOCK_BUCKETS = 256
+
+
 def lock_originals(db: Session, shas) -> None:
     """Serialize ingest and purge on the stored files with these contents (until the transaction ends). The blob of a
     file is shared by every file row with the same content: without this, a purge that saw no other row could delete
     the blob just after an upload of the same file had found it in place, leaving the new document without its file.
-    Taken in sorted order, so two transactions locking several never wait on each other in a circle."""
-    for sha in sorted(set(shas)):
-        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": "original:" + sha})
+
+    One lock per bucket of contents (LOCK_BUCKETS), not per file: advisory locks share PostgreSQL's lock table
+    (about 6400 entries by default), and a zip of thousands of files ran it out ("out of shared memory"). Two
+    different files in one bucket only wait for each other. Taken in sorted order, so two transactions locking
+    several never wait on each other in a circle."""
+    for b in sorted({int(sha[:8], 16) % LOCK_BUCKETS for sha in shas}):
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"original-bucket:{b}"})
 
 
 def get_db() -> Iterator[Session]:
