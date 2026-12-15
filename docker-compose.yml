@@ -32,7 +32,11 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
+    # with REDIS_PASSWORD in .env, clients must give it (REDIS_URL=redis://:<password>@redis:6379/0): the job queue
+    # holds pickled jobs the workers run, so anything that can reach Redis without it can run code in the workers
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command: ["sh", "-c", "exec redis-server --appendonly yes $${REDIS_PASSWORD:+--requirepass \"$$REDIS_PASSWORD\"}"]
     volumes: [redisdata:/data]
     restart: unless-stopped
 
@@ -44,7 +48,7 @@ services:
     # priority: live ingest > user edits re-render > bulk backlog
     # nice: the workers only get the CPU the api and the database leave free, so the UI (trash, edits, search)
     # stays quick while hundreds of pages are being processed; idle cores still all go to the workers
-    command: ["nice", "-n", "15", "rq", "worker", "--url", "redis://redis:6379/0", "high", "default", "low"]
+    command: ["sh", "-c", "exec nice -n 15 rq worker --url \"$${REDIS_URL:-redis://redis:6379/0}\" high default low"]
     # one worker per CPU core, each page is its own job; Tesseract single-threaded so 4 pages run in parallel
     # (and so are the math libraries: by default each would start a thread per core in every worker)
     environment:

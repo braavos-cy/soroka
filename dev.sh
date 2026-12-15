@@ -9,6 +9,7 @@ if [ ! -f .env ]; then
   rnd() { head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "${1:-24}"; }
   db=$(rnd); admin="$(rnd 16)-Ka7"  # the suffix: every character class the password rules ask for
   sed -e "s/change-me-db/$db/g" -e "s/change-me-long-random/$(rnd 40)/" -e "s/change-me-admin/$admin/" \
+      -e "s/change-me-redis/$(rnd)/g" \
       .env.example > .env
   echo ">> Created .env — first login: admin@example.com / $admin (also in .env)"
 fi
