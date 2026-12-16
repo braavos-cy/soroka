@@ -185,6 +185,11 @@ function moveEdge(quad: Pt[], i: number, to: Pt, W: number, H: number, lim: Limi
 }
 
 // ---------------------------------------------------------------- crop: page outline or 4 corners
+/** The same points, to within rounding (a handle let go where it was taken). */
+function samePoints(a: Pt[], b: Pt[]): boolean {
+  return a.length === b.length && a.every((p, i) => Math.abs(p[0] - b[i][0]) < 1e-6 && Math.abs(p[1] - b[i][1]) < 1e-6)
+}
+
 export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v: any) => void; onCancel: () => void }) {
   const { t } = useT()
   const W = page.width, H = page.height
@@ -195,6 +200,9 @@ export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v
   const [mode] = useState<'mask' | 'quad'>(crop.mode === 'mask' || (crop.mode !== 'quad' && crop.polygon) ? 'mask' : 'quad')
   // one list of points: the outline (mask) or the 4 corners (quad); the mode never changes while the editor is open
   const [pts, setPtsState] = useState<Pt[]>(() => (mode === 'mask' ? crop.polygon || initialQuad : initialQuad))
+  // what the editor opened with: Apply only once the shape differs (applying it unchanged processed the page again)
+  const [opened] = useState(pts)
+  const changed = !samePoints(pts, opened)
   // the latest points, for the per-frame drag callback (it can run before React re-renders with the new state)
   const ptsRef = useRef(pts)
   const setPts = useCallback((next: Pt[]) => { ptsRef.current = next; setPtsState(next) }, [])
@@ -280,7 +288,8 @@ export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v
         <button title={t('full_page')} onClick={() => setPts(full)}><Maximize size={15} /></button>
         <span className="spacer" />
         <button onClick={onCancel}>{t('cancel')}</button>
-        <button className="primary" onClick={() => onApply(mode === 'mask' ? { polygon: pts } : { quad: pts })}>{t('apply')}</button>
+        <button className="primary" disabled={!changed} title={changed ? undefined : t('nothing_changed')}
+          onClick={() => onApply(mode === 'mask' ? { polygon: pts } : { quad: pts })}>{t('apply')}</button>
       </div>
     </div>
   )
@@ -337,6 +346,9 @@ export function MeshEditor({ page, onApply, onReset, onCancel }: {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   useEffect(() => setMesh(dw.mesh || identityMesh()), [page.recipe_version])
+  // the mesh the page has now: Apply only once it differs (applying it unchanged processed the page again)
+  const opened = useMemo(() => dw.mesh || identityMesh(), [page.recipe_version])
+  const changed = !samePoints(mesh.flat(), opened.flat())
   const W = size?.w || 1, H = size?.h || 1
   const cols = mesh[0].length
   // the latest mesh, for the per-frame drag callback (it can run before React re-renders with the new state)
@@ -385,7 +397,8 @@ export function MeshEditor({ page, onApply, onReset, onCancel }: {
         {dw.mesh_edited && dw.model && <button onClick={onReset}><RotateCcw size={15} /> {t('reset_mesh')}</button>}
         <span className="spacer" />
         <button onClick={onCancel}>{t('cancel')}</button>
-        <button className="primary" onClick={() => onApply(mesh)}>{t('apply')}</button>
+        <button className="primary" disabled={!changed} title={changed ? undefined : t('nothing_changed')}
+          onClick={() => onApply(mesh)}>{t('apply')}</button>
       </div>
     </div>
   )
