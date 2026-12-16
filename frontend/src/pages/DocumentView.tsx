@@ -448,11 +448,40 @@ function TextLayer({ structure }: { structure: { width: number; height: number; 
 
 /** original: show the page only as it came in (rejected documents: the photo as a whole is what was judged, not a
  *  crop of it) */
+/** Whether Alt (Option on a Mac) is held. With it held, the page image takes the pointer instead of the text layer
+ *  over it, so the page can be dragged into another tab or app (a WhatsApp Web chat, a mail, the desktop): the
+ *  browser hands over the full-size picture when an image is dragged. Without Alt, dragging selects text as before. */
+function useAltHeld(): boolean {
+  const [on, setOn] = useState(false)
+  useEffect(() => {
+    const key = (down: boolean) => (e: KeyboardEvent) => {
+      if (e.key !== 'Alt') return
+      e.preventDefault() // Alt on its own would move the focus to the browser's menu on Windows
+      setOn(down)
+    }
+    const kd = key(true), ku = key(false)
+    const move = (e: PointerEvent) => setOn(e.altKey) // also right when Alt was pressed in another window
+    const off = () => setOn(false)
+    document.addEventListener('keydown', kd)
+    document.addEventListener('keyup', ku)
+    document.addEventListener('pointermove', move, { passive: true })
+    window.addEventListener('blur', off)
+    return () => {
+      document.removeEventListener('keydown', kd)
+      document.removeEventListener('keyup', ku)
+      document.removeEventListener('pointermove', move)
+      window.removeEventListener('blur', off)
+    }
+  }, [])
+  return on
+}
+
 function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }: { page: any; q: string; at?: { text: string; off: number }; mode: string; preview: any; edit: (stage: string, v: any, reset?: boolean) => void; onCancelEdit: () => void; original?: boolean }) {
   const { t } = useT()
   const [structure, setStructure] = useState<any>(null)
   const [holding, setComparing] = useState(false)
   const comparing = holding || (!!original && !!page.original_url)
+  const altHeld = useAltHeld()
   useEffect(() => {
     setStructure(null)
     // the OCR words: for the selectable text layer, and with a search for marking the matches
@@ -480,7 +509,7 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
   const hold = (on: boolean) => (e: React.PointerEvent) => { e.preventDefault(); setComparing(on) }
   return (
     <div className="canvas-col">
-    <div className="imgwrap" style={{ transform: tf, transition: 'transform .15s' }}>
+    <div className={'imgwrap' + (altHeld ? ' alt-drag' : '')} style={{ transform: tf, transition: 'transform .15s' }}>
       {/* both images stay loaded, so switching is instant (the original used to be fetched on the first press) */}
       <img key={'r' + page.id} src={page.render_url} alt="" style={comparing ? { display: 'none' } : undefined} />
       {page.original_url && <img key={'o' + page.id} src={page.original_url} alt="" style={comparing ? undefined : { display: 'none' }} />}
