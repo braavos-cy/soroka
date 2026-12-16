@@ -876,7 +876,7 @@ function FilterPanel({ fileTypes, upFilter, hasUploads, activeFilters, resetFilt
           ...(hasUploads || upFilter ? [{ value: 'up:uploading', label: t('up_f_uploading') },
             { value: 'up:paused', label: t('st_up_paused') }, { value: 'up:failed', label: t('st_up_failed') }] : [])]} /></Field>
       <Field label={t('language')}><Select value={params.get('language') || ''} onChange={(v) => setParam('language', v)}
-        options={[{ value: '', label: t('any') }, { value: 'ru', label: 'RU' }, { value: 'en', label: 'EN' }, { value: 'mixed', label: 'RU + EN' }]} /></Field>
+        options={[{ value: '', label: t('any') }, { value: 'ru', label: 'RU' }, { value: 'en', label: 'EN' }, { value: 'el', label: 'EL' }, { value: 'mixed', label: t('lang_mixed') }]} /></Field>
       {([['received', 'received'], ['date', 'doc_date']] as const).map(([k, label]) => (
         <Field key={k} label={t(label)}><DateRangeFilter label={t(label)} from={params.get(`${k}_from`) || ''} to={params.get(`${k}_to`) || ''}
           onChange={(f, to) => setParams((p) => { const n = new URLSearchParams(p); f ? n.set(`${k}_from`, f) : n.delete(`${k}_from`); to ? n.set(`${k}_to`, to) : n.delete(`${k}_to`); return n })} /></Field>

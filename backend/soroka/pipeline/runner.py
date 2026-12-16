@@ -784,6 +784,8 @@ def _osd_langs(o: dict | None) -> str:
         return "eng"
     if o and o.get("script") == "Cyrillic" and o.get("script_conf", 0) > 1:
         return "rus"
+    if o and o.get("script") == "Greek" and o.get("script_conf", 0) > 1:
+        return "ell+eng"
     return "rus+eng"
 
 
@@ -839,6 +841,10 @@ def _capped(clean: np.ndarray, bw: bool) -> np.ndarray:
     return small
 
 
+EXACT_LANGS = {"ru": "rus", "en": "eng", "el": "ell"}  # page language -> its own Tesseract model
+GREEK_SCRIPT_CONF = 1.0  # OSD's script confidence: a Greek page measured 2.0, Russian 4.0 (Cyrillic), English 19 (Latin)
+
+
 def _ocr_and_outputs(db, page: m.Page, run: PageRun, clean: np.ndarray) -> dict:
     rec = run.recipe
     clean = _capped(clean, rec["cleanup"]["mode"] == "bw")
@@ -853,15 +859,22 @@ def _ocr_and_outputs(db, page: m.Page, run: PageRun, clean: np.ndarray) -> dict:
         text = O.words_to_text(res["words"])
         lang, conf = O.detect_language(text)
         passes = [{"langs": langs, "mean_conf": res["mean_conf"], "valid_ratio": res["valid_ratio"]}]
-        # pass 2 (expensive on doubt): exact language model when language is confident and quality is doubtful
-        if run.auto("ocr") and res["mean_conf"] < 80 and conf >= 0.9 and lang in ("ru", "en"):
-            exact = {"ru": "rus", "en": "eng"}[lang]
-            if exact != langs:
+        # pass 2 (expensive on doubt): exact language model when language is confident and quality is doubtful;
+        # a page that is not clearly Russian may be Greek, which the Russian and English models read as garbage
+        # (ΣΥΜΒΟΛΑΙΟ -> 2YMBOAAIO): Tesseract's script detection tells, and the page is read in Greek
+        if run.auto("ocr") and res["mean_conf"] < 80:
+            exact = EXACT_LANGS.get(lang) if conf >= 0.9 else None
+            if exact is None or (lang == "en" and "ell" not in langs.split("+")):
+                o = O.osd(clean)
+                if o and o["script"] == "Greek" and o["script_conf"] >= GREEK_SCRIPT_CONF:
+                    exact = "ell+eng"
+            if exact and exact != langs:
                 res2 = O.ocr(path, exact, dpi)
                 passes.append({"langs": exact, "mean_conf": res2["mean_conf"], "valid_ratio": res2["valid_ratio"]})
                 if res2["valid_ratio"] + res2["mean_conf"] / 200 > res["valid_ratio"] + res["mean_conf"] / 200:
                     res = res2
                     text = O.words_to_text(res["words"])
+                    lang, conf = O.detect_language(text)
         with open(path, "rb") as f:
             img_bytes = f.read()
     ocr_tier = "high" if res["mean_conf"] >= 80 else ("medium" if res["mean_conf"] >= 60 else "low")

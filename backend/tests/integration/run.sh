@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Integration tests: the real API and processing pipeline against a throwaway Postgres and Redis (started here on a
 # private Docker network, no ports published, removed afterwards; production and dev data are never touched).
-# Uses the backend image (docker compose build api) with this checkout's code mounted over it.
+# Uses the backend image (docker compose build api, or SOROKA_TEST_IMAGE) with this checkout's code mounted over it.
 #   backend/tests/integration/run.sh [pytest args]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -19,4 +19,4 @@ docker run --rm --network "$id" -v "$PWD":/app:ro --tmpfs /data \
   -v "$PWD/../frontend/src/components/Upload.tsx":/frontend/Upload.tsx:ro \
   -e SOROKA_TEST_DATABASE_URL="postgresql+psycopg://soroka:soroka@$id-db:5432/soroka_test" \
   -e SOROKA_TEST_REDIS_URL="redis://$id-redis:6379/0" \
-  soroka-backend python -m pytest -q -p no:cacheprovider tests/integration "$@"
+  "${SOROKA_TEST_IMAGE:-soroka-backend}" python -m pytest -q -p no:cacheprovider tests/integration "$@"

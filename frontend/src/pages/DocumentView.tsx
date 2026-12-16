@@ -707,7 +707,8 @@ function StageEditor({ stage, page, rec, edit, setMode, mode, setPreview }: any)
     case 'ocr':
       return (
         <div className="row">
-          <Select value={ocrLangs} onChange={setOcrLangs} options={[{ value: 'rus+eng', label: 'RU + EN' }, { value: 'rus', label: 'RU' }, { value: 'eng', label: 'EN' }]} />
+          <Select value={ocrLangs} onChange={setOcrLangs} options={[{ value: 'rus+eng', label: 'RU + EN' }, { value: 'rus', label: 'RU' }, { value: 'eng', label: 'EN' },
+            { value: 'ell+eng', label: 'EL + EN' }, { value: 'ell', label: 'EL' }, { value: 'rus+ell+eng', label: 'RU + EL + EN' }]} />
           <button onClick={() => edit('ocr', { langs: ocrLangs })}><RefreshCw size={15} /> {t('rerun')}</button>
         </div>
       )

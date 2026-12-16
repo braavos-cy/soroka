@@ -15,6 +15,7 @@ from ..config import settings
 ENV = {**os.environ, "OMP_THREAD_LIMIT": str(settings().tesseract_threads)}
 CYR = re.compile(r"[А-Яа-яЁё]")
 LAT = re.compile(r"[A-Za-z]")
+GRE = re.compile(r"[\u0386\u0388-\u03ce]")  # Greek letters, with and without accents
 
 # Latin <-> Cyrillic look-alikes (§5.2)
 LAT2CYR = str.maketrans("aeopcxyAEOPCXBKMHT", "аеорсхуАЕОРСХВКМНТ")
@@ -140,15 +141,21 @@ def score_words(words: list[dict]) -> dict:
         if len(core) < 3 or not any(c.isalpha() for c in core):
             continue
         tokens.append(w)
-        if core.replace("-", "").isalpha() and w["conf"] >= 70 and not (CYR.search(core) and LAT.search(core)):
+        if core.replace("-", "").isalpha() and w["conf"] >= 70 and not mixed_script(core):
             plausible.append(w)
     valid_ratio = len(plausible) / len(tokens) if tokens else 0.0
     return {"mean_conf": round(mean_conf, 1), "valid_ratio": round(valid_ratio, 3), "n_words": len(words),
             "real_words": real_words(words)}
 
 
-VOWELS = set("aeiouyAEIOUYаеёиоуыэюяАЕЁИОУЫЭЮЯ")
-WORDLIKE = re.compile(r"^[^\w]*([A-Za-z]+|[А-Яа-яЁё]+)(?:-([A-Za-z]+|[А-Яа-яЁё]+))?[^\w]*$")
+VOWELS = set("aeiouyAEIOUYаеёиоуыэюяАЕЁИОУЫЭЮЯαεηιουωάέήίόύώϊϋΐΰΑΕΗΙΟΥΩΆΈΉΊΌΎΏΪΫ")
+_SCRIPT_WORD = r"[A-Za-z]+|[А-Яа-яЁё]+|[\u0386\u0388-\u03ce]+"
+WORDLIKE = re.compile(rf"^[^\w]*({_SCRIPT_WORD})(?:-({_SCRIPT_WORD}))?[^\w]*$")
+
+
+def mixed_script(word: str) -> bool:
+    """Letters of more than one script in one word: a misreading (Latin, Cyrillic and Greek look-alikes)."""
+    return sum(bool(r.search(word)) for r in (CYR, LAT, GRE)) > 1
 
 
 def real_words(words: list[dict], min_conf: float = 60) -> float:
@@ -162,7 +169,7 @@ def real_words(words: list[dict], min_conf: float = 60) -> float:
         m = WORDLIKE.match(t)
         if m:
             core = m.group(1) + (m.group(2) or "")
-            if len(core) >= 3 and any(c in VOWELS for c in core) and not (CYR.search(core) and LAT.search(core)):
+            if len(core) >= 3 and any(c in VOWELS for c in core) and not mixed_script(core):
                 n += 1
         elif sum(c.isdigit() for c in t) >= 3 and conf >= 70:
             n += 0.5
@@ -171,6 +178,8 @@ def real_words(words: list[dict], min_conf: float = 60) -> float:
 
 def fix_lookalikes(word: str) -> str:
     """Mixed-script word: convert look-alike letters to the word's dominant script (word-level context)."""
+    if "µ" in word and GRE.search(word):  # Tesseract's Greek model writes the micro sign for mu (συµβαλλόμενοι)
+        word = word.replace("µ", "μ")
     c, lat = len(CYR.findall(word)), len(LAT.findall(word))
     if not c or not lat:
         return word
@@ -182,21 +191,21 @@ def fix_lookalikes(word: str) -> str:
 
 
 def script_stats(text: str) -> dict:
-    c, lat = len(CYR.findall(text)), len(LAT.findall(text))
-    tot = c + lat
-    return {"cyr": c / tot if tot else 0.0, "lat": lat / tot if tot else 0.0, "letters": tot}
+    c, lat, gr = len(CYR.findall(text)), len(LAT.findall(text)), len(GRE.findall(text))
+    tot = c + lat + gr
+    return {"cyr": c / tot if tot else 0.0, "lat": lat / tot if tot else 0.0, "gre": gr / tot if tot else 0.0,
+            "letters": tot}
 
 
 def detect_language(text: str) -> tuple[str, float]:
-    """Script-based language ID (ru/en only for now; fastText/Lingua can replace this later)."""
+    """Script-based language ID: ru (Cyrillic), en (Latin), el (Greek), mixed (none of them dominant)."""
     s = script_stats(text)
     if s["letters"] < 20:
         return "", 0.0
-    if s["cyr"] >= 0.6:
-        return "ru", s["cyr"]
-    if s["lat"] >= 0.6:
-        return "en", s["lat"]
-    return "mixed", max(s["cyr"], s["lat"])
+    for lang, key in (("ru", "cyr"), ("en", "lat"), ("el", "gre")):
+        if s[key] >= 0.6:
+            return lang, s[key]
+    return "mixed", max(s["cyr"], s["lat"], s["gre"])
 
 
 def words_to_text(words: list[dict]) -> str:

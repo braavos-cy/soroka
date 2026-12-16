@@ -116,13 +116,15 @@ _FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 PHOTO_SIZE = (2000, 2600)
 
 
-def document_photo(seed: int) -> bytes:
-    """A white page of Russian text photographed on a dark desk (it needs cropping)."""
+RUSSIAN_WORDS = "договор аренды помещения сторона обязуется оплатить сумму рублей срок месяц акт подпись".split()
+
+
+def document_photo(seed: int, words: list[str] = RUSSIAN_WORDS) -> bytes:
+    """A white page of text (Russian unless other words are given) photographed on a dark desk (it needs cropping)."""
     rnd = random.Random(seed)
     font = ImageFont.truetype(_FONT, 34)
     page = Image.new("RGB", (1240, 1754), "white")
     d = ImageDraw.Draw(page)
-    words = "договор аренды помещения сторона обязуется оплатить сумму рублей срок месяц акт подпись".split()
     for y in range(120, 1600, 60):
         d.text((100, y), " ".join(rnd.choice(words) for _ in range(6)), fill="black", font=font)
     bg = Image.new("RGB", PHOTO_SIZE, (45, 40, 38))

@@ -7,6 +7,7 @@ import math
 # flattening model expects an upright page)
 STAGES = ["quality", "acceptance", "crop", "orientation", "dewarp", "deskew", "cleanup", "ocr", "layout",
           "consistency", "outputs"]
+OCR_LANGS = ("rus", "eng", "ell")  # Tesseract models in the image (backend/Dockerfile)
 EDITABLE = ["acceptance", "crop", "orientation", "dewarp", "deskew", "cleanup", "ocr"]
 
 DEFAULT = {
@@ -154,7 +155,7 @@ def apply_edit(recipe: dict, stage: str, value: dict | None, reset: bool = False
             out.update({"mesh": [[[round(x, 5), round(y, 5)] for x, y in row] for row in rows], "mesh_edited": True})
         v = out
     if stage == "ocr":
-        langs = "+".join(x for x in str(v.get("langs", "rus+eng")).split("+") if x in ("rus", "eng"))
+        langs = "+".join(x for x in str(v.get("langs", "rus+eng")).split("+") if x in OCR_LANGS)
         v["langs"] = langs or "rus+eng"
     if stage == "acceptance" and v.get("value") not in ("document", "non_document"):
         raise ValueError("bad_value")

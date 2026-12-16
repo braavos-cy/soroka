@@ -1,6 +1,10 @@
 """Features that broke each other (found in a review, December 2026), checked end to end: real API, real pipeline."""
 import json
+import os
 from datetime import timedelta
+from pathlib import Path
+
+import pytest
 
 from sqlalchemy import text
 
@@ -400,3 +404,28 @@ def test_documents_can_be_dragged_out_as_files(api):
     names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
     assert len(names) == 2 and all(n.endswith(".pdf") for n in names)
     assert api.get("/api/documents/download-zip?ids=1,x").status_code == 400
+
+
+GREEK_WORDS = "συμβόλαιο μίσθωσης κατοικίας εκμισθωτής μισθωτής μίσθωμα ευρώ διάστημα ετών υπογραφή".split()
+
+
+def test_greek_text_is_found_without_accents_and_in_other_word_forms(api):
+    [doc] = api.upload([("gr.txt", "Συμβόλαιο μίσθωσης κατοικίας στην Αθήνα, οδός Πανεπιστημίου 45.".encode())])
+    run_jobs()
+    for q in ("Αθήνα", "αθηνα", "ΑΘΗΝΑ", "συμβολαίου", "μισθωση", "\"μίσθωσης κατοικίας\"", "Πανεπ"):
+        items = api.get("/api/documents", params={"q": q}).json()["items"]
+        assert [d["id"] for d in items] == [doc], q
+    hit = api.get("/api/documents", params={"q": "αθηνα"}).json()["items"][0]["hits"][0]["text"]
+    assert "\x01Αθήνα\x02" in hit  # marked as typed in the document, accents and all
+    assert api.get(f"/api/documents/{doc}").json()["language"] == "el"
+
+
+@pytest.mark.skipif(not Path(os.environ.get("TESSDATA_PREFIX", "/usr/share/tessdata-best"), "ell.traineddata").exists(),
+                    reason="the image has no Greek OCR model yet (backend/Dockerfile adds it)")
+def test_a_photo_of_a_greek_page_is_read_in_greek(api):
+    """Pages are read in Russian and English unless set otherwise; one that reads badly and whose script Tesseract
+    sees as Greek is read again in Greek."""
+    [doc] = api.upload([("gr.jpg", document_photo(31, GREEK_WORDS))])
+    run_jobs()
+    assert api.get(f"/api/documents/{doc}").json()["language"] == "el"
+    assert [d["id"] for d in api.get("/api/documents", params={"q": "μισθωτης"}).json()["items"]] == [doc]

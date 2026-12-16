@@ -1,4 +1,5 @@
-"""Search behind an interface: PostgreSQL FTS (russian + english snowball stemming) + pg_trgm typo tolerance.
+"""Search behind an interface: PostgreSQL FTS (russian + english snowball stemming, greek for text in Greek) + pg_trgm
+typo tolerance.
 Russian morphology: the russian snowball stemmer maps договор/договора/договору to one lexeme.
 ё/е: normalized to е on both index and query side. Prefix search: every term is also a prefix (:*)."""
 import bisect
@@ -9,7 +10,10 @@ from sqlalchemy.orm import Session as DB
 
 from . import models as m
 
-WORD_RE = re.compile(r"[0-9A-Za-zА-Яа-яЁё]+")
+_GR = "ΆΈ-ώ"  # Greek letters, with and without accents (U+0386, U+0388-U+03CE)
+_W = "0-9A-Za-zА-Яа-яЁё" + _GR  # the letters and digits words are made of
+WORD_RE = re.compile(f"[{_W}]+")
+GREEK = re.compile(f"[{_GR}]")
 MAX_BODY = 400_000
 
 
@@ -19,7 +23,7 @@ MAX_BODY = 400_000
 # then sees the same words the query does, and the text still reads the same when shown as a search hit.
 ZWSP = "\u200b"  # zero-width space
 PART = "\x04"  # separates title / meta / body inside document.search_text
-_PUNCT = re.compile(r"([^0-9A-Za-zА-Яа-яЁё\s])")
+_PUNCT = re.compile(f"([^{_W}\\s])")
 _CTRL = str.maketrans({c: " " for c in "\x01\x02\x03\x04" + ZWSP})
 
 
@@ -132,7 +136,9 @@ def index_documents(db: DB, docs: list[m.Document]) -> None:
         meta = prepare(document_meta_text(doc, filenames))
         body = prepare((doc.content or "")[:MAX_BODY])
         doc.search_text = PART.join([title, meta, body])
-        rows.append({"title": title, "meta": meta, "body": body, "id": doc.id})
+        rows.append({"title": title, "meta": meta, "body": body, "id": doc.id,
+                     # stemmed in Greek only where there is Greek (the other text would only add duplicate words)
+                     **{"g" + k: v if GREEK.search(v) else "" for k, v in (("title", title), ("meta", meta), ("body", body))}})
         words |= {w.lower() for w in WORD_RE.findall(title + " " + meta + " " + body)
                   if 3 <= len(w) <= 40 and not w.isdigit()}
     db.flush()
@@ -140,7 +146,9 @@ def index_documents(db: DB, docs: list[m.Document]) -> None:
         UPDATE document SET search_vector =
             setweight(to_tsvector('russian', :title), 'A') || setweight(to_tsvector('english', :title), 'A') ||
             setweight(to_tsvector('russian', :meta), 'B') || setweight(to_tsvector('english', :meta), 'B') ||
-            setweight(to_tsvector('russian', :body), 'C') || setweight(to_tsvector('english', :body), 'D')
+            setweight(to_tsvector('russian', :body), 'C') || setweight(to_tsvector('english', :body), 'D') ||
+            setweight(to_tsvector('greek', :gtitle), 'A') || setweight(to_tsvector('greek', :gmeta), 'B') ||
+            setweight(to_tsvector('greek', :gbody), 'C')
         WHERE id = :id"""), rows)
     if words:
         db.execute(text("INSERT INTO search_word(word) SELECT unnest(CAST(:w AS text[])) ON CONFLICT DO NOTHING"),
@@ -181,7 +189,7 @@ def _term_query(db: DB, term: str):
     t = norm(term.lower())
     # a single letter is matched as a whole word only: as a prefix it would match every word starting with it
     lex = f"{t}:*" if len(t) >= 2 else t
-    q = func.to_tsquery("russian", literal(lex)).op("||")(func.to_tsquery("english", literal(lex)))
+    q = _any_config(lex)
     if len(t) >= 4 and not t.isdigit():
         # typo tolerance, only for a word the documents do not contain as typed: a correctly spelled word must
         # not drag in look-alikes (доходах -> походах)
@@ -191,10 +199,20 @@ def _term_query(db: DB, term: str):
             similar = [r[0] for r in db.execute(
                 text("SELECT word FROM search_word WHERE word % :t AND word <> :t AND similarity(word, :t) >= :s "
                      "ORDER BY similarity(word, :t) DESC LIMIT 3"), {"t": t, "s": FUZZY_MIN_SIMILARITY}).all()]
-            for w in similar:  # in both languages, like the word itself (english look-alikes were never found)
-                q = q.op("||")(func.to_tsquery("russian", literal(norm(w)))).op("||")(
-                    func.to_tsquery("english", literal(norm(w))))
+            for w in similar:  # in every language, like the word itself (english look-alikes were never found)
+                q = q.op("||")(_any_config(norm(w)))
     return q
+
+
+def _any_config(lex: str):
+    """The tsquery for one word in every language it can be indexed in (Greek only for a word in Greek)."""
+    q = func.to_tsquery("russian", literal(lex)).op("||")(func.to_tsquery("english", literal(lex)))
+    return q.op("||")(func.to_tsquery("greek", literal(lex))) if GREEK.search(lex) else q
+
+
+def _phrase_config(s: str) -> str:
+    """The language a phrase is matched and hits are marked in: Greek for one in Greek, otherwise Russian."""
+    return "greek" if GREEK.search(s) else "russian"
 
 
 def _is_stop_word(db: DB, term: str) -> bool:
@@ -229,7 +247,6 @@ def parse_query(q: str) -> list[tuple[str, str]]:
 
 
 _QUOTED = re.compile(r'"([^"]*)"')
-_W = "0-9A-Za-zА-Яа-яЁё"
 
 
 def split_quoted(q: str) -> tuple[list[list[str]], str]:
@@ -264,9 +281,9 @@ def build_tsquery(db: DB, q: str):
     phrases, q = split_quoted(q)
     expr, terms = _build_words_tsquery(db, q)
     for words in phrases:  # found through the index by stems; exact_filters then keeps the exact wording
-        tq = (func.phraseto_tsquery("russian", literal(" ".join(words).lower())) if len(words) > 1 else
-              func.to_tsquery("russian", literal(words[0].lower())).op("||")(
-                  func.to_tsquery("english", literal(words[0].lower()))))
+        phrase = " ".join(words).lower()
+        tq = (func.phraseto_tsquery(_phrase_config(phrase), literal(phrase)) if len(words) > 1 else
+              _any_config(words[0].lower()))
         expr = tq if expr is None else expr.op("&&")(tq)
         terms += words
     return expr, terms
@@ -305,7 +322,8 @@ def headlines_by_part(tsq, q: str = "") -> list:
     the places of the whole phrase (see merge_hits)."""
     st = func.coalesce(m.Document.search_text, "")
     ptq = phrase_tsquery(q)
-    return [func.ts_headline("russian", func.split_part(st, PART, n), tq, HL_OPTS)
+    cfg = _phrase_config(q)
+    return [func.ts_headline(cfg, func.split_part(st, PART, n), tq, HL_OPTS)
             for tq in ([tsq] if ptq is None else [tsq, ptq]) for n in (1, 2, 3)]
 
 
@@ -336,7 +354,8 @@ def phrase_tsquery(q: str):
     parts = parse_query(q)
     if len(parts) < 2 or any(op != "AND" for op, _ in parts):
         return None
-    return func.phraseto_tsquery("russian", literal(norm(" ".join(term for _, term in parts).lower())))
+    phrase = norm(" ".join(term for _, term in parts).lower())
+    return func.phraseto_tsquery(_phrase_config(phrase), literal(phrase))
 
 
 HIT_PARTS = ("title", "context", "text")  # order of headlines_by_part

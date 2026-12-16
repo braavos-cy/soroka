@@ -55,3 +55,19 @@ def test_good_edit_values_still_work():
     mesh = [[[0, 0], [1, 0]], [[0, 1], [1, 1]]]
     assert apply_edit(default_recipe(), "dewarp", {"mesh": mesh})["dewarp"]["mesh"] == mesh
     assert apply_edit(default_recipe(), "orientation", {"angle": 270.0})["orientation"]["angle"] == 270
+
+
+def test_ocr_languages():
+    r = default_recipe()
+    assert apply_edit(r, "ocr", {"langs": "ell+eng"})["ocr"]["langs"] == "ell+eng"
+    assert apply_edit(r, "ocr", {"langs": "rus+ell+xxx"})["ocr"]["langs"] == "rus+ell"
+    assert apply_edit(r, "ocr", {"langs": "xxx"})["ocr"]["langs"] == "rus+eng"
+
+
+def test_greek_script():
+    from soroka.pipeline.ocr import detect_language, fix_lookalikes, mixed_script, real_words
+    assert detect_language("Συμβόλαιο μίσθωσης κατοικίας στην Αθήνα")[0] == "el"
+    assert detect_language("Договор аренды квартиры в Москве")[0] == "ru"
+    assert mixed_script("2YMBOΛAIO") and not mixed_script("συμβόλαιο")
+    assert fix_lookalikes("συµβαλλόμενοι") == "συμβαλλόμενοι" and fix_lookalikes("5µm") == "5µm"
+    assert real_words([{"text": "συμβόλαιο", "conf": 90}, {"text": "μίσθωσης,", "conf": 90}]) == 2

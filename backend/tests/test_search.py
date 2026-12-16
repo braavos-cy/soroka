@@ -10,3 +10,9 @@ def test_query_words_are_capped():
 
 def test_query_operators():
     assert parse_query("tax OR налог -draft") == [("AND", "tax"), ("OR", "налог"), ("NOT", "draft")]
+
+
+def test_greek_words_are_words():
+    from soroka.search import prepare
+    assert parse_query("Αθήνα συμβόλαιο") == [("AND", "Αθήνα"), ("AND", "συμβόλαιο")]
+    assert prepare("οδός Αθήνα") == "οδός Αθήνα"  # no breaks inside Greek words (they were taken for punctuation)

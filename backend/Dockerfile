@@ -19,6 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN mkdir -p $TESSDATA_PREFIX && cd $TESSDATA_PREFIX \
     && curl -fsSL -o rus.traineddata https://github.com/tesseract-ocr/tessdata_best/raw/main/rus.traineddata \
     && curl -fsSL -o eng.traineddata https://github.com/tesseract-ocr/tessdata_best/raw/main/eng.traineddata \
+    && curl -fsSL -o ell.traineddata https://github.com/tesseract-ocr/tessdata_best/raw/main/ell.traineddata \
     && curl -fsSL -o osd.traineddata https://github.com/tesseract-ocr/tessdata/raw/main/osd.traineddata
 
 WORKDIR /app
