@@ -457,7 +457,7 @@ def test_a_page_in_russian_and_greek_is_read_in_both(api):
     with SessionLocal() as db:
         p = db.query(m.Page).filter(m.Page.kind == "image").order_by(m.Page.id.desc()).first()
         assert "Συμβόλαιο μίσθωσης κατοικίας" in p.text and "Договор аренды квартиры" in p.text
-        assert p.stages["ocr"]["info"]["blocks_reread"]["replaced"] >= 1
+        assert p.stages["ocr"]["info"]["lines_reread"]["replaced"] >= 1
     for q in ("συμβαλλόμενοι", "аренды"):
         assert [x["id"] for x in api.get("/api/documents", params={"q": q}).json()["items"]] == [doc], q
     r = api.get(f"/api/documents/{doc}/download?kind=pdf")

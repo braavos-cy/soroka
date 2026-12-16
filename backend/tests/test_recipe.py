@@ -71,3 +71,17 @@ def test_greek_script():
     assert mixed_script("2YMBOΛAIO") and not mixed_script("συμβόλαιο")
     assert fix_lookalikes("συµβαλλόμενοι") == "συμβαλλόμενοι" and fix_lookalikes("5µm") == "5µm"
     assert real_words([{"text": "συμβόλαιο", "conf": 90}, {"text": "μίσθωσης,", "conf": 90}]) == 2
+
+
+def test_greek_lookalikes_in_greek_lines_only():
+    from soroka.pipeline.ocr import greek_lookalikes
+
+    def line(*ws):
+        return [{"text": w} for w in ws]
+
+    greek = greek_lookalikes(line("о", "μισθωτής", "πληρώνει", "TO", "μίσθωμα"))  # Cyrillic о, Latin TO
+    assert [w["text"] for w in greek] == ["ο", "μισθωτής", "πληρώνει", "ΤΟ", "μίσθωμα"]
+    half = line("ΝΑΙ/", "YES", "ΟΧΙ/", "NO")  # a bilingual form line keeps its English
+    assert [w["text"] for w in greek_lookalikes(half)] == ["ΝΑΙ/", "YES", "ΟΧΙ/", "NO"]
+    russian = line("Иванов", "А.А.")
+    assert greek_lookalikes(russian) == russian

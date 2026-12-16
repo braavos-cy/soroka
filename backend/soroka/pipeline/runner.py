@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import struct
@@ -848,7 +849,7 @@ GREEK_SCRIPT_CONF = 1.0  # OSD's script confidence: a Greek page measured 2.0, R
 
 def read_page(path: str, clean: np.ndarray, langs: str, dpi: int, auto: bool) -> tuple[dict, str, str, list, dict | None]:
     """OCR of the page image at `path` (`clean` in memory), in the languages set; when they were not set by hand
-    (`auto`), a doubtful page is read again in its own language (pass 2) and its weak blocks in every language.
+    (`auto`), a doubtful page is read again in its own language (pass 2) and its weak lines in every language.
     Returns (the reading, its text, its language, the passes, the block re-reading info)."""
     res = O.ocr(path, langs, dpi)
     text = O.words_to_text(res["words"])
@@ -873,7 +874,7 @@ def read_page(path: str, clean: np.ndarray, langs: str, dpi: int, auto: bool) ->
                 lang, conf = O.detect_language(text)
     reread = None
     if auto:
-        res, reread = _reread_weak_blocks(clean, res, kept, dpi, os.path.dirname(path), os.path.splitext(path)[1])
+        res, reread = _reread_weak_lines(clean, res, kept, dpi, os.path.dirname(path))
         if reread.get("replaced"):
             text = O.words_to_text(res["words"])
             lang, conf = O.detect_language(text)
@@ -902,7 +903,7 @@ def _ocr_and_outputs(db, page: m.Page, run: PageRun, clean: np.ndarray) -> dict:
         ocr_tier = "medium"
     run.record("ocr", "done", ocr_tier, "tesseract_lstm", mean_conf=res["mean_conf"], valid_ratio=res["valid_ratio"],
                n_words=res["n_words"], language=lang, passes=passes, doc_sure=doc_sure,
-               **({"blocks_reread": reread} if reread else {}))
+               **({"lines_reread": reread} if reread else {}))
     # layout (basic: tesseract blocks; PP-Structure in phase 2)
     blocks = res["blocks"]
     by_block: dict = {}
@@ -918,135 +919,223 @@ def _ocr_and_outputs(db, page: m.Page, run: PageRun, clean: np.ndarray) -> dict:
     return res
 
 
-REREAD_MIN_WORDS = 3  # words of 3+ letters a block needs to be worth reading again (not a stamp's scribble)
-REREAD_MAX_BLOCKS = 8  # the largest weak blocks only: a page of noise must not be probed dozens of times
-REREAD_PAD = 6  # page pixels around the block's box (its letters can reach past it)
-REREAD_BORDER = 24  # white margin added around the cut-out block (Tesseract reads a block with no margin badly)
+REREAD_MIN_LETTERS = 8  # letters a line needs to be worth reading again (not a stamp's scribble, not "А.А.")
+REREAD_MAX_LINES = 40  # the longest weak lines only: a page of noise must not be probed without end
+REREAD_MAX_FULL = 12  # lines read again in full, one Tesseract run each
+REREAD_BATCH = 12  # lines probed in one Tesseract run
+REREAD_PAD = 8  # page pixels around a line's box sideways (its letters can reach past it); up and down: a fifth of it
+REREAD_BORDER = 24  # white margin around a cut-out line (Tesseract reads text with no margin badly)
+REREAD_GAP = 40  # white space between the lines stacked into one image for the probe
 # Measured on 250 production pages (Russian and English, two pages of a Greek/English form): read again in every
-# language, a Russian block that reads badly (a poor scan, a stamp, handwriting) often scores as well as before, with
-# Greek-looking gibberish in it (сотрудничество -> сотрууфичество ΤΟΤΟΝΗΤΟΠΗΜΗ). Probed in Greek and English, the
-# form's four Greek blocks read with confidence 83-93, 60-88% real words and 39-88% of their letters Greek; the best
-# Russian block (a bank stamp) with 50 and 33%, the rest lower. A block is read in full only when the probe reads that
-# well, and taken only when the full reading does too.
+# language, Russian text that reads badly (a poor scan, a stamp, handwriting) often scores as well as before, with
+# Greek-looking gibberish in it (сотрудничество -> сотрууфичество ΤΟΤΟΝΗΤΟΠΗΜΗ), and Russian initials turn Greek
+# (А.А. -> Α.Α.: they look the same and are no longer found). Probed in Greek and English, the form's Greek text read
+# with confidence 83-93, 60-88% real words and 39-88% of its letters Greek; the best Russian candidate (a bank stamp)
+# with 50 and 33%, the rest lower. A line is read in full only when the probe reads that well, and taken only when
+# the full reading does too.
 # Greek read as Russian and English comes out partly in Latin letters (Greek capitals look Latin: ΓΝΩΡΙΖΩ ΕΠΙΣΗΣ ->
-# TNQPIZQ EMIZHE; small letters rather look Cyrillic: μίσθωσης κατοικίας -> н(обыстпс катоик(ас): the form's Greek blocks
-# had 63-96% Latin letters, a line of small Greek letters 24%, most Russian blocks less. Probing for Greek only blocks
-# with this much Latin halves the probing.
+# TNQPIZQ EMIZHE; small letters rather look Cyrillic: μίσθωσης κατοικίας -> н(обыстпс катоик(ас): the form's Greek text
+# had 63-96% Latin letters, a block of small Greek letters 24% (a line of them alone 11%), most Russian text less.
+# Only lines with this much Latin, in themselves or in their block, are probed for Greek.
 GREEK_PROBE_MIN_LATIN = 0.15
 PROBE_MIN = {"share": 0.35, "valid_ratio": 0.5, "mean_conf": 75}
 TAKE_MIN = {"share": 0.35, "valid_ratio": 0.5, "mean_conf": 75}
 SCRIPT_LANGS = ("rus", "ell", "eng")  # the models there are, each the language of one script
 
 
-def _block_quality(sc: dict) -> float:
+def _line_quality(sc: dict) -> float:
     return sc["valid_ratio"] + sc["mean_conf"] / 200
 
 
-def _new_script_share(res: dict, langs: list[str]) -> float:
-    """The share of the reading's letters in the scripts of `langs`."""
-    s = O.script_stats(O.words_to_text(res["words"]))
+def _new_script_share(words: list[dict], langs: list[str]) -> float:
+    """The share of the words' letters in the scripts of `langs`."""
+    s = O.script_stats(O.words_to_text(words))
     return sum(s[{"rus": "cyr", "ell": "gre", "eng": "lat"}[x]] for x in langs)
 
 
-def _reads_well(res: dict, langs: list[str], need: dict) -> bool:
-    return (res["valid_ratio"] >= need["valid_ratio"] and res["mean_conf"] >= need["mean_conf"]
-            and _new_script_share(res, langs) >= need["share"])
+def _reads_well(words: list[dict], langs: list[str], need: dict) -> bool:
+    sc = O.score_words(words)
+    return (sc["valid_ratio"] >= need["valid_ratio"] and sc["mean_conf"] >= need["mean_conf"]
+            and _new_script_share(words, langs) >= need["share"])
 
 
-def _reread_weak_blocks(img: np.ndarray, res: dict, langs: str, dpi: int, workdir: str, ext: str) -> tuple[dict, dict]:
-    """A page in two or three languages (a Russian letter with a Greek stamp, a Greek form filled in in English): the
-    page is read in the languages it was set to, so text in another one comes out as garbage (Greek read as Russian:
-    ΣΥΜΒΟΛΑΙΟ -> 2YMBOAAIO). Each block of text that reads badly is cut out and probed in the languages the page was
-    not read in (and English); only a block that reads well that way is read again in every language, and taken when
-    it reads well in the new script. The rest of the page is then read once more with those blocks blanked out, so
-    the words, the text and the PDF's text layer all hold each block once.
+def _reread_weak_lines(img: np.ndarray, res: dict, langs: str, dpi: int, workdir: str) -> tuple[dict, dict]:
+    """A page in two or three languages (a Russian letter with a Greek stamp, a Greek form with English lines and
+    handwriting): the page is read in the languages it was set to, so text in another one comes out as garbage (Greek
+    read as Russian: ΣΥΜΒΟΛΑΙΟ -> 2YMBOAAIO). Each line that reads badly is probed in the languages the page was not
+    read in (and English), all of them in one Tesseract run (stacked into one image); a line that reads well that way
+    is read again on its own in every language, and taken when it reads well in the new script. A line taken replaces
+    the old one in place: its words in the page's words, its text in the PDF's text layer.
     Returns (the reading, info for the stage record)."""
     missing = [x for x in SCRIPT_LANGS if x not in langs.split("+")]
     if not missing:
         return res, {}
-    by_block: dict = {}
+    lines: dict = {}
+    blocks: dict = {}
     for wd in res["words"]:
-        by_block.setdefault(wd["block"], []).append(wd)
-    boxes = {b["id"]: b["box"] for b in res["blocks"]}
+        lines.setdefault((wd["block"], wd["par"], wd["line"]), []).append(wd)
+        blocks.setdefault(wd["block"], []).append(wd)
+    block_latin = {k: O.script_stats(O.words_to_text(ws))["lat"] for k, ws in blocks.items()}
     weak = []
-    for bid, ws in by_block.items():
-        if bid not in boxes:
+    for key, ws in lines.items():
+        letters = sum(c.isalpha() for x in ws for c in x["text"])
+        if letters < REREAD_MIN_LETTERS:
             continue
-        n = sum(len(x["text"].strip(O._EDGE_PUNCT)) >= 3 and any(c.isalpha() for c in x["text"]) for x in ws)
+        if missing == ["ell"] and max(O.script_stats(O.words_to_text(ws))["lat"],
+                                      block_latin[key[0]]) < GREEK_PROBE_MIN_LATIN:
+            continue
         sc = O.score_words(ws)
-        if missing == ["ell"] and O.script_stats(O.words_to_text(ws))["lat"] < GREEK_PROBE_MIN_LATIN:
-            continue
-        if n >= REREAD_MIN_WORDS and (sc["valid_ratio"] < 0.6 or sc["mean_conf"] < 70):
-            weak.append((n, bid, sc))
-    weak = sorted(weak, key=lambda t: -t[0])[:REREAD_MAX_BLOCKS]
+        if sc["valid_ratio"] < 0.6 or sc["mean_conf"] < 70:
+            weak.append((letters, key, sc))
+    weak = sorted(weak, key=lambda t: -t[0])[:REREAD_MAX_LINES]
     if not weak:
         return res, {}
     h, w = img.shape[:2]
-    full_langs = "+".join(x for x in SCRIPT_LANGS if x in langs.split("+") or x in missing)
-    # the probe reads English too: a Greek form's lines carry their English translation ("Όνομα και διεύθυνση
-    # ιδιοκτήτη/ Name and address of owner"), which the Greek model alone turns into Greek-looking gibberish
+    gray = img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    tight = {key: _line_box(ws) for key, ws in lines.items()}
+    crops = []  # (key, old score, page box x0, y0, x1, y1, the line's own box)
+    for _, key, sc in weak:
+        lx0, ly0, lx1, ly1 = tight[key]
+        dy = max(4, (ly1 - ly0) // 5)
+        y0, y1 = max(0, ly0 - dy), min(h, ly1 + dy)
+        # the margin stops short of the lines above and below (cut with the line, they were read twice)
+        for other, (ox0, oy0, ox1, oy1) in tight.items():
+            if other == key or ox1 < lx0 or ox0 > lx1:
+                continue
+            if oy1 <= ly0 + (ly1 - ly0) // 3:
+                y0 = max(y0, min(oy1 + 1, ly0))
+            elif oy0 >= ly1 - (ly1 - ly0) // 3:
+                y1 = min(y1, max(oy0 - 1, ly1))
+        crops.append((key, sc, max(0, lx0 - REREAD_PAD), y0, min(w, lx1 + REREAD_PAD), y1, tight[key]))
+    # the probe, in batches of the longest lines first: a batch in which no line reads as the new script ends it (a
+    # page of handwriting or noise has dozens of weak lines, none of them Greek: reading them all took up to 34 s)
     probe_langs = "+".join(missing + ([] if "eng" in missing else ["eng"]))
-    taken = []  # (page box x0, y0, x1, y1, its reading)
-    read_again = 0
-    for i, (_, bid, sc) in enumerate(weak):
-        bx, by, bw, bh = boxes[bid]
-        x0, y0 = max(0, bx - REREAD_PAD), max(0, by - REREAD_PAD)
-        x1, y1 = min(w, bx + bw + REREAD_PAD), min(h, by + bh + REREAD_PAD)
-        crop = cv2.copyMakeBorder(img[y0:y1, x0:x1], *(REREAD_BORDER,) * 4, cv2.BORDER_CONSTANT,
-                                  value=(255,) * (1 if img.ndim == 2 else 3))
-        p = os.path.join(workdir, f"block{i}.png")
-        cv2.imwrite(p, crop)
-        probe = O.ocr(p, probe_langs, dpi, want_pdf=False, psm=6)
-        if not _reads_well(probe, missing, PROBE_MIN):
+    on_line: list[list[dict]] = [[] for _ in crops]
+    probed = 0
+    for start in range(0, len(crops), REREAD_BATCH):
+        batch = range(start, min(start + REREAD_BATCH, len(crops)))
+        probed += len(batch)
+        _probe_lines(gray, [crops[i] for i in batch], probe_langs, dpi, workdir, [on_line[i] for i in batch])
+        if not any(on_line[i] and _reads_well(on_line[i], missing, PROBE_MIN) for i in batch):
+            break
+    full_langs = "+".join(x for x in SCRIPT_LANGS if x in langs.split("+") or x in missing)
+    taken, read_again, b = [], 0, REREAD_BORDER
+    for i, (key, sc, x0, y0, x1, y1, box) in enumerate(crops):
+        if read_again >= REREAD_MAX_FULL or not on_line[i] or not _reads_well(on_line[i], missing, PROBE_MIN):
             continue
         read_again += 1
-        r = O.ocr(p, full_langs, dpi, psm=6)
-        if _reads_well(r, missing, TAKE_MIN) and _block_quality(r) > _block_quality(sc):
-            taken.append((x0, y0, x1, y1, r))
-    info = {"probed": len(weak), "read_again": read_again, "replaced": len(taken)}
+        crop = cv2.copyMakeBorder(img[y0:y1, x0:x1], b, b, b, b, cv2.BORDER_CONSTANT,
+                                  value=(255,) * (1 if img.ndim == 2 else 3))
+        p = os.path.join(workdir, f"line{i}.png")
+        cv2.imwrite(p, crop)
+        r = _on_line(O.ocr(p, full_langs, dpi, psm=6), box[1] - y0 + b, box[3] - y0 + b, dpi)
+        if r["words"] and _reads_well(r["words"], missing, TAKE_MIN) and _line_quality(r) > _line_quality(sc):
+            taken.append((key, x0, y0, x1, y1, r, box))
+    info = {"probed": probed, "read_again": read_again, "replaced": len(taken)}
     if not taken:
         return res, info
-    blank = img.copy()
-    for x0, y0, x1, y1, _ in taken:
-        blank[y0:y1, x0:x1] = 255
-    rest_path = os.path.join(workdir, "rest" + ext)
-    _write_page_image(rest_path, blank, dpi)
-    rest = O.ocr(rest_path, langs, dpi)
-    return _merge_blocks(rest, taken, h, dpi), info
+    return _splice_lines(res, taken, h, dpi), info
 
 
-def _merge_blocks(rest: dict, taken: list, page_h: int, dpi: int) -> dict:
-    """The page's reading with the re-read blocks put back: their words moved to page coordinates (as new blocks, in
-    reading order by their top edge) and their text layers laid over the page's text PDF where they are."""
+def _probe_lines(gray: np.ndarray, crops: list, langs: str, dpi: int, workdir: str, found: list[list[dict]]) -> None:
+    """The lines read in one Tesseract run, stacked one above the other in one image: each word read goes into `found`
+    for the line it lies on."""
+    b = REREAD_BORDER
+    stack = np.full((sum(c[5] - c[3] + REREAD_GAP for c in crops) + 2 * b,
+                     max(c[4] - c[2] for c in crops) + 2 * b), 255, np.uint8)
+    spans, y = [], b
+    for *_, x0, y0, x1, y1, _box in crops:
+        stack[y:y + y1 - y0, b:b + x1 - x0] = gray[y0:y1, x0:x1]
+        spans.append((y, y + y1 - y0))
+        y += y1 - y0 + REREAD_GAP
+    sp = os.path.join(workdir, "lines.png")
+    cv2.imwrite(sp, stack)
+    for wd in O.ocr(sp, langs, dpi, want_pdf=False, psm=6)["words"]:
+        cy = wd["box"][1] + wd["box"][3] / 2
+        i = next((i for i, (a, z) in enumerate(spans) if a - REREAD_GAP / 2 <= cy < z + REREAD_GAP / 2), None)
+        if i is not None:
+            found[i].append(wd)
+
+
+def _line_box(words: list[dict]) -> tuple[int, int, int, int]:
+    """The box of a line's words. Its height from the words of ordinary height: a scribble Tesseract counts as a word
+    of the line (one 4 times as tall, on a form) would stretch it over the line below."""
+    hs = sorted(x["box"][3] for x in words)
+    usual = [x for x in words if x["box"][3] <= 1.8 * hs[len(hs) // 2]] or words
+    return (min(x["box"][0] for x in words), min(x["box"][1] for x in usual),
+            max(x["box"][0] + x["box"][2] for x in words), max(x["box"][1] + x["box"][3] for x in usual))
+
+
+def _on_line(r: dict, top: int, bottom: int, dpi: int) -> dict:
+    """A cut-out line's reading with only what lies on the line itself, between `top` and `bottom` (pixels of the
+    cut-out): a bit of the line above or below, read as a line of its own, is dropped from its words and its PDF."""
+    def on(y: float) -> bool:
+        return top <= y <= bottom
+
+    words = [x for x in r["words"] if on(x["box"][1] + x["box"][3] / 2)]
+    if len(words) == len(r["words"]):
+        return r
+    pdf = _drop_pdf_lines(r["pdf"], lambda x, y: not on(y), dpi) if r["pdf"] else None
+    return {**r, "words": words, "pdf": pdf, **O.score_words(words)}
+
+
+def _drop_pdf_lines(pdf: bytes, drop, dpi: int) -> bytes:
+    """Tesseract's text-layer PDF without the lines `drop(x, y)` says (x, y: where the line's text starts, in pixels of
+    the image it was read from). Each line is its own BT … ET text object, placed by its Tm."""
+    import pikepdf
+
+    px = dpi / 72
+    with pikepdf.open(io.BytesIO(pdf)) as doc:
+        page = doc.pages[0]
+        page.contents_coalesce()
+        top = float(page.mediabox[3])
+
+        def sub(mo: re.Match) -> bytes:
+            pos = re.search(rb"(-?[\d.]+)\s+(-?[\d.]+)\s+Tm", mo.group(0))
+            if pos and drop(float(pos.group(1)) * px, (top - float(pos.group(2))) * px):
+                return b""
+            return mo.group(0)
+
+        page.obj.Contents.write(re.sub(rb"BT\b.*?\bET\b\s*", sub, page.obj.Contents.read_bytes(), flags=re.S))
+        out = io.BytesIO()
+        doc.save(out)
+        return out.getvalue()
+
+
+def _splice_lines(res: dict, taken: list, page_h: int, dpi: int) -> dict:
+    """The page's reading with the lines read again put in place of the old ones: their words moved to page
+    coordinates (in the old line's block, paragraph and line), the old lines' text taken out of the PDF's text layer
+    and the new lines' text layers laid over it where they are."""
     import pikepdf
 
     b = REREAD_BORDER
-    top_of = {blk["id"]: blk["box"][1] for blk in rest["blocks"]}
-    groups: list[tuple[int, list[dict]]] = []
-    for wd in rest["words"]:
-        if not groups or groups[-1][1][0]["block"] != wd["block"]:
-            groups.append((top_of.get(wd["block"], 0), []))
-        groups[-1][1].append(wd)
-    blocks = list(rest["blocks"])
-    next_id = max([blk["id"] for blk in blocks] + [0]) + 1
-    for k, (x0, y0, x1, y1, r) in enumerate(taken):
-        bid = next_id + k
-        ws = [{**wd, "block": bid, "box": [wd["box"][0] + x0 - b, wd["box"][1] + y0 - b, wd["box"][2], wd["box"][3]]}
-              for wd in r["words"]]
-        blocks.append({"id": bid, "type": "text", "box": [x0, y0, x1 - x0, y1 - y0], "reread": True})
-        at = next((j for j, (top, _) in enumerate(groups) if top > y0), len(groups))
-        groups.insert(at, (y0, ws))
-    words = [wd for _, ws in groups for wd in ws]
-    pt = 72 / dpi
-    with pikepdf.open(io.BytesIO(rest["pdf"])) as pdf:
+    new_words = {key: O.greek_lookalikes([{**wd, "block": key[0], "par": key[1], "line": key[2],
+                                           "box": [wd["box"][0] + x0 - b, wd["box"][1] + y0 - b, wd["box"][2], wd["box"][3]]}
+                                          for wd in r["words"]])
+                 for key, x0, y0, x1, y1, r, _box in taken}
+    words, done = [], set()
+    for wd in res["words"]:
+        key = (wd["block"], wd["par"], wd["line"])
+        if key in new_words:
+            if key not in done:
+                words += new_words[key]
+                done.add(key)
+            continue
+        words.append(wd)
+    boxes = [t[6] for t in taken]  # the old lines' own boxes: their text starts there
+    base = _drop_pdf_lines(res["pdf"], lambda x, y: any(x0 - 3 <= x <= x1 + 3 and y0 - 3 <= y <= y1 + 3
+                                                        for x0, y0, x1, y1 in boxes), dpi)
+    px = dpi / 72
+    with pikepdf.open(io.BytesIO(base)) as pdf:
         page = pdf.pages[0]
-        for x0, y0, x1, y1, r in taken:
-            with pikepdf.open(io.BytesIO(r["pdf"])) as part:
+        for _, x0, y0, x1, y1, r, _box in taken:
+            part_pdf = O.map_pdf_text(r["pdf"], O.greek_lookalike_word) if O.greek_line(r["words"]) else r["pdf"]
+            with pikepdf.open(io.BytesIO(part_pdf)) as part:
                 page.add_overlay(part.pages[0], pikepdf.Rectangle(
-                    (x0 - b) * pt, (page_h - y1 - b) * pt, (x1 + b) * pt, (page_h - y0 + b) * pt))
+                    (x0 - b) / px, (page_h - y1 - b) / px, (x1 + b) / px, (page_h - y0 + b) / px))
         out = io.BytesIO()
         pdf.save(out)
-    return {"words": words, "blocks": blocks, "pdf": out.getvalue(), **O.score_words(words)}
+    return {"words": words, "blocks": res["blocks"], "pdf": out.getvalue(), **O.score_words(words)}
 
 
 def _write_page_image(path: str, img: np.ndarray, dpi: int) -> None:

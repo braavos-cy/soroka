@@ -23,6 +23,9 @@ CYR2LAT = str.maketrans("аеорсхуАЕОРСХВКМНТ", "aeopcxyAEOPCXBK
 LAT_LOOK = set("aeopcxyAEOPCXBKMHT")
 CYR_LOOK = set("аеорсхуАЕОРСХВКМНТ")
 _EDGE_PUNCT = ".,;:!?«»\"'()[]{}—–-…“”„"
+# Latin and Cyrillic letters drawn exactly like Greek ones (a lone "о" in a Greek line is the article ο)
+TO_GREEK = str.maketrans("AaBEeHIKMNOoPTXYZАВЕНКМОоРТХ", "ΑαΒΕεΗΙΚΜΝΟοΡΤΧΥΖΑΒΕΗΚΜΟοΡΤΧ")
+GREEK_LINE = 0.8  # a line this Greek takes its look-alike words as Greek
 
 
 def _run(args: list[str], timeout: int = 600) -> subprocess.CompletedProcess:
@@ -104,30 +107,39 @@ def ocr(image_path: str, langs: str, dpi: int, want_pdf: bool = True, psm: int =
 _PDF_HEX = re.compile(rb"<((?:[0-9A-F]{4})+)>")
 
 
-def _greek_mu_in_pdf(pdf: bytes) -> bytes:
-    """The micro sign Tesseract's Greek model writes for mu, put right in the PDF's text layer too (see fix_lookalikes):
-    in a text string that also holds Greek letters. The text is drawn as 4-digit hex character codes."""
+def map_pdf_text(pdf: bytes, fn) -> bytes:
+    """Tesseract's text-layer PDF with the text of each of its strings (a word and the space after it, drawn as 4-digit
+    hex character codes) passed through `fn`; the PDF as it was when nothing changed."""
     import pikepdf
 
-    def fix(mo: re.Match) -> bytes:
-        units = [mo.group(1)[i:i + 4] for i in range(0, len(mo.group(1)), 4)]
-        if b"00B5" not in units or not any(b"0386" <= u <= b"03CE" for u in units):
+    def sub(mo: re.Match) -> bytes:
+        try:
+            old = bytes.fromhex(mo.group(1).decode()).decode("utf-16-be")
+        except (ValueError, UnicodeDecodeError):
             return mo.group(0)
-        return b"<" + b"".join(b"03BC" if u == b"00B5" else u for u in units) + b">"
+        new = fn(old)
+        return mo.group(0) if new == old else b"<" + new.encode("utf-16-be").hex().upper().encode() + b">"
 
     with pikepdf.open(io.BytesIO(pdf)) as doc:
         changed = False
         for page in doc.pages:
-            data = page.Contents.read_bytes() if isinstance(page.Contents, pikepdf.Stream) else None
-            if data is None or b"00B5" not in data:
-                continue
-            page.Contents.write(_PDF_HEX.sub(fix, data))
-            changed = True
+            page.contents_coalesce()  # one content stream, whether the page had one or several
+            data = page.obj.Contents.read_bytes()
+            new = _PDF_HEX.sub(sub, data)
+            if new != data:
+                page.obj.Contents.write(new)
+                changed = True
         if not changed:
             return pdf
         out = io.BytesIO()
         doc.save(out)
         return out.getvalue()
+
+
+def _greek_mu_in_pdf(pdf: bytes) -> bytes:
+    """The micro sign Tesseract's Greek model writes for mu, put right in the PDF's text layer too (see fix_lookalikes):
+    in a word that also holds Greek letters."""
+    return map_pdf_text(pdf, lambda t: t.replace("µ", "μ") if "µ" in t and GRE.search(t) else t)
 
 
 # well-formed tokens that are not words: dates, times, phone numbers, e-mails, web addresses, amounts with a currency,
@@ -205,6 +217,27 @@ def real_words(words: list[dict], min_conf: float = 60) -> float:
         elif sum(c.isdigit() for c in t) >= 3 and conf >= 70:
             n += 0.5
     return n
+
+
+def greek_line(words: list[dict]) -> bool:
+    return script_stats(" ".join(w["text"] for w in words))["gre"] >= GREEK_LINE
+
+
+def greek_lookalikes(words: list[dict]) -> list[dict]:
+    """In a line of Greek (GREEK_LINE of its letters), a word of only Latin or Cyrillic letters that look exactly like
+    Greek ones is taken as Greek: Tesseract, choosing a language per word, cannot tell them apart. A line that is half
+    English ("ΝΑΙ/ YES ΟΧΙ/ NO") is left alone."""
+    if not greek_line(words):
+        return words
+    return [{**w, "text": greek_lookalike_word(w["text"])} for w in words]
+
+
+def greek_lookalike_word(text: str) -> str:
+    """A word of only Latin or Cyrillic letters drawn exactly like Greek ones, in Greek letters (see greek_lookalikes)."""
+    letters = [c for c in text if c.isalpha()]
+    if letters and not GRE.search(text) and all(c in "AaBEeHIKMNOoPTXYZАВЕНКМОоРТХ" for c in letters):
+        return text.translate(TO_GREEK)
+    return text
 
 
 def fix_lookalikes(word: str) -> str:
