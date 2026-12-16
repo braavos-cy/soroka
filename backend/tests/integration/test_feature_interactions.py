@@ -381,3 +381,22 @@ def test_upload_page_accepts_what_the_server_accepts():
     exts = set(re.findall(r"'(\.[a-z0-9]+)'", re.search(r"ACCEPT_EXT = \[(.*?)\]", src, re.S).group(1)))
     assert exts == ACCEPT_EXT
     assert int(re.search(r"MAX_FILE_MB = (\d+)", src).group(1)) * 1024 ** 2 == MAX_FILE_SIZE
+
+
+def test_documents_can_be_dragged_out_as_files(api):
+    """The list says which documents have a PDF, and their zip comes from a plain link (what a drag out of the browser
+    gives the desktop or another app)."""
+    import io
+    import zipfile
+
+    ids = [d for i in (19, 20) for d in api.upload([(f"s{i}.jpg", document_photo(i))])]
+    run_jobs()
+    listed = {d["id"]: d for d in api.get("/api/documents").json()["items"]}
+    assert all(listed[i]["has_pdf"] for i in ids)
+    one = api.get(f"/api/documents/{ids[0]}/download?kind=pdf")
+    assert one.status_code == 200 and one.content.startswith(b"%PDF")
+    r = api.get(f"/api/documents/download-zip?kind=pdf&ids={ids[0]},{ids[1]}")
+    assert r.status_code == 200
+    names = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
+    assert len(names) == 2 and all(n.endswith(".pdf") for n in names)
+    assert api.get("/api/documents/download-zip?ids=1,x").status_code == 400

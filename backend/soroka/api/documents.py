@@ -100,7 +100,7 @@ def thumb_version(pg: m.Page | None) -> str | None:
     return render_id(pg.thumb_key) if pg is not None else None
 
 
-def doc_summary(d: m.Document, first_page: int | None = None, thumb_v: str | None = None,
+def doc_summary(d: m.Document, first_page: int | None = None, thumb_v: str | None = None, pdf: bool = False,
                 snippet: str | None = None) -> dict:
     ev = d.ingest_event
     return {"id": d.id, "title": d.title, "folder_id": d.folder_id, "status": d.status, "tier": d.tier,
@@ -108,6 +108,7 @@ def doc_summary(d: m.Document, first_page: int | None = None, thumb_v: str | Non
             "updated_at": d.updated_at, "source": d.source_platform, "file_type": d.file_type,
             "language": d.language, "tags": [t.id for t in d.tags], "trashed_at": d.trashed_at,
             "first_page_id": first_page, "thumb_v": thumb_v, "snippet": snippet,
+            "has_pdf": pdf and d.status != "infected",
             "sender": (ev.sender_name or ev.sender_phone or ev.sender_email) if ev else "",
             "chat": ev.chat_name if ev else ""}
 
@@ -126,15 +127,18 @@ def waiting_docs(db: DB, doc_ids: list[int]) -> set[int]:
     return {r[0] for r in rows}
 
 
-def first_pages(db: DB, docs: list[m.Document]) -> dict[int, tuple[int, str | None]]:
-    """document id -> (first page id, its thumbnail version)."""
+def first_pages(db: DB, docs: list[m.Document]) -> dict[int, tuple[int, str | None, bool]]:
+    """document id -> (first page id, its thumbnail version, whether the document has a PDF). The PDF is judged by
+    the first page (a PDF holds the pages that have one): for dragging a document out as a file."""
     vids = [d.current_version_id for d in docs if d.current_version_id]
     if not vids:
         return {}
     first = {v.document_id: v.page_ids[0] for v in db.query(m.DocumentVersion).filter(m.DocumentVersion.id.in_(vids)).all()
              if v.page_ids}
-    thumbs = dict(db.query(m.Page.id, m.Page.thumb_key).filter(m.Page.id.in_(list(first.values()))).all()) if first else {}
-    return {d: (pid, render_id(thumbs.get(pid))) for d, pid in first.items()}
+    rows = {r.id: r for r in db.query(m.Page.id, m.Page.thumb_key, m.Page.kind, m.Page.render_key)
+            .filter(m.Page.id.in_(list(first.values())))} if first else {}
+    return {d: (pid, render_id(rows[pid].thumb_key) if pid in rows else None, pid in rows and has_pdf(rows[pid]))
+            for d, pid in first.items()}
 
 
 @dataclass
@@ -240,7 +244,7 @@ def list_documents(f: DocFilters = Depends(), q: str = "", sort: str = "received
         # the title usually is the file name: one "title" line is enough
         first_title = next((i for i, h in enumerate(hits) if h["where"] == "title"), None)
         hits = [h for i, h in enumerate(hits) if h["where"] != "title" or i == first_title]
-        items.append({**doc_summary(d, *fp.get(d.id, (None, None)),
+        items.append({**doc_summary(d, *fp.get(d.id, (None, None, False)),
                                     snippet=" … ".join(h["text"] for h in hits[:2]) or None), "hits": hits})
     waiting = waiting_docs(db, [it["id"] for it in items if it["status"] == "processing"])
     for it in items:
@@ -366,6 +370,20 @@ def _reprocessable(d: m.Document) -> bool:
     return not read_only(d) and d.status != "infected"
 
 
+@router.get("/documents/download-zip")
+def download_zip_get(ids: str, kind: str = "pdf", p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
+    """The same zip from a plain link (ids=1,2,3): documents dragged out of the list onto the desktop or into another
+    app, where the browser fetches the file itself and can only be given a link. Declared before GET
+    /documents/{doc_id}, which would otherwise take this path."""
+    try:
+        doc_ids = [int(i) for i in ids.split(",") if i.strip()][:1000]
+    except ValueError:
+        raise HTTPException(400, "bad_ids") from None
+    if kind not in ("pdf", "original", "text"):
+        raise HTTPException(400, "bad_kind")
+    return zip_response(_zip_download_entries(db, ZipIn(ids=doc_ids, kind=kind)), "documents.zip")
+
+
 @router.get("/documents/{doc_id}")
 def get_document(doc_id: int, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     d = _get_doc(db, doc_id)
@@ -375,7 +393,8 @@ def get_document(doc_id: int, p: Principal = Depends(ui_user), db: DB = Depends(
     files = db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all()
     versions = db.query(m.DocumentVersion).filter_by(document_id=d.id).order_by(m.DocumentVersion.number).all()
     rej = db.query(m.RejectedItem).filter_by(document_id=d.id).one_or_none()
-    out = doc_summary(d, ids[0] if ids else None, thumb_version(pages.get(ids[0])) if ids else None)
+    out = doc_summary(d, ids[0] if ids else None, thumb_version(pages.get(ids[0])) if ids else None,
+                      bool(ids) and ids[0] in pages and has_pdf(pages[ids[0]]))
     if d.status == "processing" and waiting_docs(db, [d.id]):
         out["status"] = "queued"
     out.update({

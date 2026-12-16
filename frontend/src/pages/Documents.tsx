@@ -240,6 +240,22 @@ function UploadRow(p: UpProps) {
   )
 }
 
+/** Documents dragged out of the browser (onto the desktop, a folder, or an installed app such as WhatsApp Desktop)
+ *  arrive as a file: one document as its PDF, several as a zip of their PDFs. Only those with a PDF (processed) are
+ *  included. Chrome and Edge only ("DownloadURL": mime:file name:address; the browser fetches the file at the drop);
+ *  other browsers ignore it. A web page in another tab, such as WhatsApp Web, is not given the file by any browser. */
+function dragOutFile(docs: DocSummary[]): string | null {
+  const withPdf = docs.filter((d) => d.has_pdf)
+  if (!withPdf.length) return null
+  const origin = window.location.origin
+  if (withPdf.length === 1) {
+    const d = withPdf[0]
+    const name = (d.title.replace(/\.[a-z0-9]{1,5}$/i, '').replace(/[:\\/\u0000-\u001f]+/g, ' ').trim() || `document-${d.id}`) + '.pdf'
+    return `application/pdf:${name}:${origin}/api/documents/${d.id}/download?kind=pdf`
+  }
+  return `application/zip:Soroka (${withPdf.length}).zip:${origin}/api/documents/download-zip?kind=pdf&ids=${withPdf.map((d) => d.id).join(',')}`
+}
+
 export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 'trash' }) {
   const { t, lang } = useT()
   const { folders, user, reload, toast } = useStore()
@@ -407,9 +423,11 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
     e.dataTransfer.setData(DND, JSON.stringify({ type: 'docs', ids, folders: folderIds }))
     e.dataTransfer.setData(DND_DOCS, '') // readable during the drag (data is not): lets Trash light up for documents only
     if (view !== 'active') e.dataTransfer.setData(DND_LOCKED, '') // out of Trash / Rejected: into folders only
-    // documents are only ever moved (to a folder, out of folders, to the trash): with every effect allowed the browser
-    // showed the "copy" cursor for a moment between two folders
-    e.dataTransfer.effectAllowed = 'move'
+    // inside the app documents are only moved (to a folder, out of folders, to the trash); dropped outside it they
+    // are a file (see dragOutFile), which the desktop and other apps take as a copy
+    const out = folderIds.length ? null : dragOutFile(ids.map((i) => itemsRef.current.find((d) => d.id === i)).filter((d): d is DocSummary => !!d))
+    if (out) e.dataTransfer.setData('DownloadURL', out)
+    e.dataTransfer.effectAllowed = out ? 'copyMove' : 'move'
     // while documents are dragged the Trash tab has a larger drop area (styles: body.dragging-docs); not when it
     // does not take them
     if (view === 'active') document.body.classList.add('dragging-docs')
