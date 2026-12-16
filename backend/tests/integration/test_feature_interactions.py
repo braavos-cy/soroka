@@ -429,3 +429,37 @@ def test_a_photo_of_a_greek_page_is_read_in_greek(api):
     run_jobs()
     assert api.get(f"/api/documents/{doc}").json()["language"] == "el"
     assert [d["id"] for d in api.get("/api/documents", params={"q": "μισθωτης"}).json()["items"]] == [doc]
+
+
+@pytest.mark.skipif(not Path(os.environ.get("TESSDATA_PREFIX", "/usr/share/tessdata-best"), "ell.traineddata").exists(),
+                    reason="the image has no Greek OCR model yet (backend/Dockerfile adds it)")
+def test_a_page_in_russian_and_greek_is_read_in_both(api):
+    """The page is read in Russian and English; its Greek paragraph, garbage that way, is read again on its own in
+    every language, and the page's text, its search and its PDF's text layer all have it in Greek."""
+    import io
+
+    import pypdfium2 as pdfium
+    from PIL import Image, ImageDraw, ImageFont
+
+    from .conftest import _FONT
+
+    font = ImageFont.truetype(_FONT, 34)
+    page = Image.new("RGB", (1700, 2200), "white")
+    d = ImageDraw.Draw(page)
+    lines = ["Договор аренды квартиры заключён между сторонами", "в городе Москве двенадцатого марта.", "",
+             "Συμβόλαιο μίσθωσης κατοικίας στην Αθήνα σήμερα", "οι παρακάτω συμβαλλόμενοι συμφώνησαν τα εξής."]
+    for i, line in enumerate(lines):
+        d.text((150, 200 + 60 * i), line, fill="black", font=font)
+    buf = io.BytesIO()
+    page.save(buf, "PNG", dpi=(200, 200))
+    [doc] = api.upload([("mixed.png", buf.getvalue())])
+    run_jobs()
+    with SessionLocal() as db:
+        p = db.query(m.Page).filter(m.Page.kind == "image").order_by(m.Page.id.desc()).first()
+        assert "Συμβόλαιο μίσθωσης κατοικίας" in p.text and "Договор аренды квартиры" in p.text
+        assert p.stages["ocr"]["info"]["blocks_reread"]["replaced"] >= 1
+    for q in ("συμβαλλόμενοι", "аренды"):
+        assert [x["id"] for x in api.get("/api/documents", params={"q": q}).json()["items"]] == [doc], q
+    r = api.get(f"/api/documents/{doc}/download?kind=pdf")
+    layer = pdfium.PdfDocument(r.content)[0].get_textpage().get_text_bounded()
+    assert "συμβαλλόμενοι" in layer and "Договор" in layer and layer.count("Συμβόλαιο") == 1

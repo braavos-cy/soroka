@@ -76,6 +76,8 @@ def ocr(image_path: str, langs: str, dpi: int, want_pdf: bool = True, psm: int =
             raise RuntimeError("tesseract failed: " + r.stderr.decode(errors="replace")[-500:])
         tsv = Path(base + ".tsv").read_text(encoding="utf-8", errors="replace")
         pdf = Path(base + ".pdf").read_bytes() if want_pdf else None
+    if pdf and "ell" in langs.split("+"):
+        pdf = _greek_mu_in_pdf(pdf)
     rows = parse_tsv(tsv)
     words = []
     for r in rows:
@@ -97,6 +99,35 @@ def ocr(image_path: str, langs: str, dpi: int, want_pdf: bool = True, psm: int =
             blocks[r["block_num"]] = {"id": r["block_num"], "type": "text",
                                       "box": [r["left"], r["top"], r["width"], r["height"]]}
     return {"words": words, "blocks": list(blocks.values()), "pdf": pdf, **score_words(words)}
+
+
+_PDF_HEX = re.compile(rb"<((?:[0-9A-F]{4})+)>")
+
+
+def _greek_mu_in_pdf(pdf: bytes) -> bytes:
+    """The micro sign Tesseract's Greek model writes for mu, put right in the PDF's text layer too (see fix_lookalikes):
+    in a text string that also holds Greek letters. The text is drawn as 4-digit hex character codes."""
+    import pikepdf
+
+    def fix(mo: re.Match) -> bytes:
+        units = [mo.group(1)[i:i + 4] for i in range(0, len(mo.group(1)), 4)]
+        if b"00B5" not in units or not any(b"0386" <= u <= b"03CE" for u in units):
+            return mo.group(0)
+        return b"<" + b"".join(b"03BC" if u == b"00B5" else u for u in units) + b">"
+
+    with pikepdf.open(io.BytesIO(pdf)) as doc:
+        changed = False
+        for page in doc.pages:
+            data = page.Contents.read_bytes() if isinstance(page.Contents, pikepdf.Stream) else None
+            if data is None or b"00B5" not in data:
+                continue
+            page.Contents.write(_PDF_HEX.sub(fix, data))
+            changed = True
+        if not changed:
+            return pdf
+        out = io.BytesIO()
+        doc.save(out)
+        return out.getvalue()
 
 
 # well-formed tokens that are not words: dates, times, phone numbers, e-mails, web addresses, amounts with a currency,

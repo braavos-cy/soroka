@@ -5,6 +5,7 @@ process_page:     run stages from `from_stage` on, keeping manual recipe values;
 finalize_document (control.py, re-exported here for queued jobs that name it so): aggregate text/tier,
                    acceptance outcome, search index. (Searchable PDFs are put together when downloaded: pdfout.py.)"""
 import copy
+import io
 import json
 import logging
 import os
@@ -845,6 +846,40 @@ EXACT_LANGS = {"ru": "rus", "en": "eng", "el": "ell"}  # page language -> its ow
 GREEK_SCRIPT_CONF = 1.0  # OSD's script confidence: a Greek page measured 2.0, Russian 4.0 (Cyrillic), English 19 (Latin)
 
 
+def read_page(path: str, clean: np.ndarray, langs: str, dpi: int, auto: bool) -> tuple[dict, str, str, list, dict | None]:
+    """OCR of the page image at `path` (`clean` in memory), in the languages set; when they were not set by hand
+    (`auto`), a doubtful page is read again in its own language (pass 2) and its weak blocks in every language.
+    Returns (the reading, its text, its language, the passes, the block re-reading info)."""
+    res = O.ocr(path, langs, dpi)
+    text = O.words_to_text(res["words"])
+    lang, conf = O.detect_language(text)
+    passes = [{"langs": langs, "mean_conf": res["mean_conf"], "valid_ratio": res["valid_ratio"]}]
+    kept = langs  # the languages of the reading kept
+    # pass 2 (expensive on doubt): exact language model when language is confident and quality is doubtful;
+    # a page that is not clearly Russian may be Greek, which the Russian and English models read as garbage
+    # (ΣΥΜΒΟΛΑΙΟ -> 2YMBOAAIO): Tesseract's script detection tells, and the page is read in Greek
+    if auto and res["mean_conf"] < 80:
+        exact = EXACT_LANGS.get(lang) if conf >= 0.9 else None
+        if exact is None or (lang == "en" and "ell" not in langs.split("+")):
+            o = O.osd(clean)
+            if o and o["script"] == "Greek" and o["script_conf"] >= GREEK_SCRIPT_CONF:
+                exact = "ell+eng"
+        if exact and exact != langs:
+            res2 = O.ocr(path, exact, dpi)
+            passes.append({"langs": exact, "mean_conf": res2["mean_conf"], "valid_ratio": res2["valid_ratio"]})
+            if res2["valid_ratio"] + res2["mean_conf"] / 200 > res["valid_ratio"] + res["mean_conf"] / 200:
+                res, kept = res2, exact
+                text = O.words_to_text(res["words"])
+                lang, conf = O.detect_language(text)
+    reread = None
+    if auto:
+        res, reread = _reread_weak_blocks(clean, res, kept, dpi, os.path.dirname(path), os.path.splitext(path)[1])
+        if reread.get("replaced"):
+            text = O.words_to_text(res["words"])
+            lang, conf = O.detect_language(text)
+    return res, text, lang, passes, reread
+
+
 def _ocr_and_outputs(db, page: m.Page, run: PageRun, clean: np.ndarray) -> dict:
     rec = run.recipe
     clean = _capped(clean, rec["cleanup"]["mode"] == "bw")
@@ -854,27 +889,7 @@ def _ocr_and_outputs(db, page: m.Page, run: PageRun, clean: np.ndarray) -> dict:
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "page" + ext)
         _write_page_image(path, clean, dpi)
-        langs = rec["ocr"]["langs"]
-        res = O.ocr(path, langs, dpi)
-        text = O.words_to_text(res["words"])
-        lang, conf = O.detect_language(text)
-        passes = [{"langs": langs, "mean_conf": res["mean_conf"], "valid_ratio": res["valid_ratio"]}]
-        # pass 2 (expensive on doubt): exact language model when language is confident and quality is doubtful;
-        # a page that is not clearly Russian may be Greek, which the Russian and English models read as garbage
-        # (ΣΥΜΒΟΛΑΙΟ -> 2YMBOAAIO): Tesseract's script detection tells, and the page is read in Greek
-        if run.auto("ocr") and res["mean_conf"] < 80:
-            exact = EXACT_LANGS.get(lang) if conf >= 0.9 else None
-            if exact is None or (lang == "en" and "ell" not in langs.split("+")):
-                o = O.osd(clean)
-                if o and o["script"] == "Greek" and o["script_conf"] >= GREEK_SCRIPT_CONF:
-                    exact = "ell+eng"
-            if exact and exact != langs:
-                res2 = O.ocr(path, exact, dpi)
-                passes.append({"langs": exact, "mean_conf": res2["mean_conf"], "valid_ratio": res2["valid_ratio"]})
-                if res2["valid_ratio"] + res2["mean_conf"] / 200 > res["valid_ratio"] + res["mean_conf"] / 200:
-                    res = res2
-                    text = O.words_to_text(res["words"])
-                    lang, conf = O.detect_language(text)
+        res, text, lang, passes, reread = read_page(path, clean, rec["ocr"]["langs"], dpi, run.auto("ocr"))
         with open(path, "rb") as f:
             img_bytes = f.read()
     ocr_tier = "high" if res["mean_conf"] >= 80 else ("medium" if res["mean_conf"] >= 60 else "low")
@@ -886,7 +901,8 @@ def _ocr_and_outputs(db, page: m.Page, run: PageRun, clean: np.ndarray) -> dict:
     if ocr_tier == "low" and doc_sure:
         ocr_tier = "medium"
     run.record("ocr", "done", ocr_tier, "tesseract_lstm", mean_conf=res["mean_conf"], valid_ratio=res["valid_ratio"],
-               n_words=res["n_words"], language=lang, passes=passes, doc_sure=doc_sure)
+               n_words=res["n_words"], language=lang, passes=passes, doc_sure=doc_sure,
+               **({"blocks_reread": reread} if reread else {}))
     # layout (basic: tesseract blocks; PP-Structure in phase 2)
     blocks = res["blocks"]
     by_block: dict = {}
@@ -900,6 +916,137 @@ def _ocr_and_outputs(db, page: m.Page, run: PageRun, clean: np.ndarray) -> dict:
     _store_outputs(run, page, clean, res["pdf"], structured, text, lang, ext, img_bytes=img_bytes)
     run.record("outputs", "done", "high", "searchable_pdf")
     return res
+
+
+REREAD_MIN_WORDS = 3  # words of 3+ letters a block needs to be worth reading again (not a stamp's scribble)
+REREAD_MAX_BLOCKS = 8  # the largest weak blocks only: a page of noise must not be probed dozens of times
+REREAD_PAD = 6  # page pixels around the block's box (its letters can reach past it)
+REREAD_BORDER = 24  # white margin added around the cut-out block (Tesseract reads a block with no margin badly)
+# Measured on 250 production pages (Russian and English, two pages of a Greek/English form): read again in every
+# language, a Russian block that reads badly (a poor scan, a stamp, handwriting) often scores as well as before, with
+# Greek-looking gibberish in it (сотрудничество -> сотрууфичество ΤΟΤΟΝΗΤΟΠΗΜΗ). Probed in Greek and English, the
+# form's four Greek blocks read with confidence 83-93, 60-88% real words and 39-88% of their letters Greek; the best
+# Russian block (a bank stamp) with 50 and 33%, the rest lower. A block is read in full only when the probe reads that
+# well, and taken only when the full reading does too.
+# Greek read as Russian and English comes out partly in Latin letters (Greek capitals look Latin: ΓΝΩΡΙΖΩ ΕΠΙΣΗΣ ->
+# TNQPIZQ EMIZHE; small letters rather look Cyrillic: μίσθωσης κατοικίας -> н(обыстпс катоик(ас): the form's Greek blocks
+# had 63-96% Latin letters, a line of small Greek letters 24%, most Russian blocks less. Probing for Greek only blocks
+# with this much Latin halves the probing.
+GREEK_PROBE_MIN_LATIN = 0.15
+PROBE_MIN = {"share": 0.35, "valid_ratio": 0.5, "mean_conf": 75}
+TAKE_MIN = {"share": 0.35, "valid_ratio": 0.5, "mean_conf": 75}
+SCRIPT_LANGS = ("rus", "ell", "eng")  # the models there are, each the language of one script
+
+
+def _block_quality(sc: dict) -> float:
+    return sc["valid_ratio"] + sc["mean_conf"] / 200
+
+
+def _new_script_share(res: dict, langs: list[str]) -> float:
+    """The share of the reading's letters in the scripts of `langs`."""
+    s = O.script_stats(O.words_to_text(res["words"]))
+    return sum(s[{"rus": "cyr", "ell": "gre", "eng": "lat"}[x]] for x in langs)
+
+
+def _reads_well(res: dict, langs: list[str], need: dict) -> bool:
+    return (res["valid_ratio"] >= need["valid_ratio"] and res["mean_conf"] >= need["mean_conf"]
+            and _new_script_share(res, langs) >= need["share"])
+
+
+def _reread_weak_blocks(img: np.ndarray, res: dict, langs: str, dpi: int, workdir: str, ext: str) -> tuple[dict, dict]:
+    """A page in two or three languages (a Russian letter with a Greek stamp, a Greek form filled in in English): the
+    page is read in the languages it was set to, so text in another one comes out as garbage (Greek read as Russian:
+    ΣΥΜΒΟΛΑΙΟ -> 2YMBOAAIO). Each block of text that reads badly is cut out and probed in the languages the page was
+    not read in (and English); only a block that reads well that way is read again in every language, and taken when
+    it reads well in the new script. The rest of the page is then read once more with those blocks blanked out, so
+    the words, the text and the PDF's text layer all hold each block once.
+    Returns (the reading, info for the stage record)."""
+    missing = [x for x in SCRIPT_LANGS if x not in langs.split("+")]
+    if not missing:
+        return res, {}
+    by_block: dict = {}
+    for wd in res["words"]:
+        by_block.setdefault(wd["block"], []).append(wd)
+    boxes = {b["id"]: b["box"] for b in res["blocks"]}
+    weak = []
+    for bid, ws in by_block.items():
+        if bid not in boxes:
+            continue
+        n = sum(len(x["text"].strip(O._EDGE_PUNCT)) >= 3 and any(c.isalpha() for c in x["text"]) for x in ws)
+        sc = O.score_words(ws)
+        if missing == ["ell"] and O.script_stats(O.words_to_text(ws))["lat"] < GREEK_PROBE_MIN_LATIN:
+            continue
+        if n >= REREAD_MIN_WORDS and (sc["valid_ratio"] < 0.6 or sc["mean_conf"] < 70):
+            weak.append((n, bid, sc))
+    weak = sorted(weak, key=lambda t: -t[0])[:REREAD_MAX_BLOCKS]
+    if not weak:
+        return res, {}
+    h, w = img.shape[:2]
+    full_langs = "+".join(x for x in SCRIPT_LANGS if x in langs.split("+") or x in missing)
+    # the probe reads English too: a Greek form's lines carry their English translation ("Όνομα και διεύθυνση
+    # ιδιοκτήτη/ Name and address of owner"), which the Greek model alone turns into Greek-looking gibberish
+    probe_langs = "+".join(missing + ([] if "eng" in missing else ["eng"]))
+    taken = []  # (page box x0, y0, x1, y1, its reading)
+    read_again = 0
+    for i, (_, bid, sc) in enumerate(weak):
+        bx, by, bw, bh = boxes[bid]
+        x0, y0 = max(0, bx - REREAD_PAD), max(0, by - REREAD_PAD)
+        x1, y1 = min(w, bx + bw + REREAD_PAD), min(h, by + bh + REREAD_PAD)
+        crop = cv2.copyMakeBorder(img[y0:y1, x0:x1], *(REREAD_BORDER,) * 4, cv2.BORDER_CONSTANT,
+                                  value=(255,) * (1 if img.ndim == 2 else 3))
+        p = os.path.join(workdir, f"block{i}.png")
+        cv2.imwrite(p, crop)
+        probe = O.ocr(p, probe_langs, dpi, want_pdf=False, psm=6)
+        if not _reads_well(probe, missing, PROBE_MIN):
+            continue
+        read_again += 1
+        r = O.ocr(p, full_langs, dpi, psm=6)
+        if _reads_well(r, missing, TAKE_MIN) and _block_quality(r) > _block_quality(sc):
+            taken.append((x0, y0, x1, y1, r))
+    info = {"probed": len(weak), "read_again": read_again, "replaced": len(taken)}
+    if not taken:
+        return res, info
+    blank = img.copy()
+    for x0, y0, x1, y1, _ in taken:
+        blank[y0:y1, x0:x1] = 255
+    rest_path = os.path.join(workdir, "rest" + ext)
+    _write_page_image(rest_path, blank, dpi)
+    rest = O.ocr(rest_path, langs, dpi)
+    return _merge_blocks(rest, taken, h, dpi), info
+
+
+def _merge_blocks(rest: dict, taken: list, page_h: int, dpi: int) -> dict:
+    """The page's reading with the re-read blocks put back: their words moved to page coordinates (as new blocks, in
+    reading order by their top edge) and their text layers laid over the page's text PDF where they are."""
+    import pikepdf
+
+    b = REREAD_BORDER
+    top_of = {blk["id"]: blk["box"][1] for blk in rest["blocks"]}
+    groups: list[tuple[int, list[dict]]] = []
+    for wd in rest["words"]:
+        if not groups or groups[-1][1][0]["block"] != wd["block"]:
+            groups.append((top_of.get(wd["block"], 0), []))
+        groups[-1][1].append(wd)
+    blocks = list(rest["blocks"])
+    next_id = max([blk["id"] for blk in blocks] + [0]) + 1
+    for k, (x0, y0, x1, y1, r) in enumerate(taken):
+        bid = next_id + k
+        ws = [{**wd, "block": bid, "box": [wd["box"][0] + x0 - b, wd["box"][1] + y0 - b, wd["box"][2], wd["box"][3]]}
+              for wd in r["words"]]
+        blocks.append({"id": bid, "type": "text", "box": [x0, y0, x1 - x0, y1 - y0], "reread": True})
+        at = next((j for j, (top, _) in enumerate(groups) if top > y0), len(groups))
+        groups.insert(at, (y0, ws))
+    words = [wd for _, ws in groups for wd in ws]
+    pt = 72 / dpi
+    with pikepdf.open(io.BytesIO(rest["pdf"])) as pdf:
+        page = pdf.pages[0]
+        for x0, y0, x1, y1, r in taken:
+            with pikepdf.open(io.BytesIO(r["pdf"])) as part:
+                page.add_overlay(part.pages[0], pikepdf.Rectangle(
+                    (x0 - b) * pt, (page_h - y1 - b) * pt, (x1 + b) * pt, (page_h - y0 + b) * pt))
+        out = io.BytesIO()
+        pdf.save(out)
+    return {"words": words, "blocks": blocks, "pdf": out.getvalue(), **O.score_words(words)}
 
 
 def _write_page_image(path: str, img: np.ndarray, dpi: int) -> None:
