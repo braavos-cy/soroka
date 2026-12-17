@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from sqlalchemy import Boolean, Integer, and_, case, cast, exists, func, literal_column, not_, or_, select, text, true
-from sqlalchemy.orm import Session as DB
+from sqlalchemy.orm import Session as DB, defer
 
 from .. import appsettings
 from .. import models as m
@@ -77,6 +77,12 @@ _has_error = or_(m.Document.status == "error", _sql_bool(_page_exists("error")))
 _waiting = _sql_bool(f"{_page_exists('queued')} AND NOT {_page_exists('processing')}")
 _is_queued = or_(m.Document.status == "queued", and_(m.Document.status == "processing", _waiting))
 _is_processing = and_(m.Document.status == "processing", not_(_waiting))
+
+
+# A document's text columns (all its pages' text, the search text, the search vector), not loaded where they are not
+# used: read for 200 documents of the list they took 130 ms of the database's time, the rest of the rows 1 ms (and
+# 10-15 ms for one long document, which its open viewer asks for every 2.5 s while it is processed)
+_NO_TEXT = (defer(m.Document.content), defer(m.Document.search_text), defer(m.Document.search_vector))
 
 
 def _ids(s: str | None) -> list[int]:
@@ -232,9 +238,10 @@ def list_documents(f: DocFilters = Depends(), q: str = "", sort: str = "received
                    p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     qry = f.apply(db, db.query(m.Document))
     tsq, terms = build_tsquery(db, q) if q.strip() else (None, [])
-    if tsq is not None:
-        total, docs = _search(qry, tsq, q, offset, limit)
+    if tsq is not None:  # the pages' text is kept: it tells which page a hit is on (locate_hits)
+        total, docs = _search(qry.options(*_NO_TEXT[1:]), tsq, q, offset, limit)
     else:
+        qry = qry.options(*_NO_TEXT)
         total = qry.count()
         docs = [(d, []) for d in qry.order_by(SORTS.get(sort, SORTS["received_desc"]), m.Document.id.desc())
                 .offset(offset).limit(limit).all()]
@@ -386,7 +393,9 @@ def download_zip_get(ids: str, kind: str = "pdf", p: Principal = Depends(ui_user
 
 @router.get("/documents/{doc_id}")
 def get_document(doc_id: int, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
-    d = _get_doc(db, doc_id)
+    d = db.get(m.Document, doc_id, options=_NO_TEXT)
+    if d is None:
+        raise HTTPException(404)
     ids = current_page_ids(db, d)
     pages = {pg.id: pg for pg in db.query(m.Page).filter(m.Page.id.in_(ids or [-1])).all()}
     ev = d.ingest_event

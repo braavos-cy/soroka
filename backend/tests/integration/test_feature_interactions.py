@@ -415,8 +415,9 @@ def test_greek_text_is_found_without_accents_and_in_other_word_forms(api):
     for q in ("Αθήνα", "αθηνα", "ΑΘΗΝΑ", "συμβολαίου", "μισθωση", "\"μίσθωσης κατοικίας\"", "Πανεπ"):
         items = api.get("/api/documents", params={"q": q}).json()["items"]
         assert [d["id"] for d in items] == [doc], q
-    hit = api.get("/api/documents", params={"q": "αθηνα"}).json()["items"][0]["hits"][0]["text"]
-    assert "\x01Αθήνα\x02" in hit  # marked as typed in the document, accents and all
+    hit = api.get("/api/documents", params={"q": "αθηνα"}).json()["items"][0]["hits"][0]
+    assert "\x01Αθήνα\x02" in hit["text"]  # marked as typed in the document, accents and all
+    assert hit["where"] == "text" and hit["page"] == 0  # the list loads no text, a search does: to find the page
     assert api.get(f"/api/documents/{doc}").json()["language"] == "el"
 
 
