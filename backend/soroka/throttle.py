@@ -36,24 +36,33 @@ class LoginThrottle:
     def __init__(self, r, attempts: int, minutes: int):
         self.r, self.attempts, self.seconds = r, max(1, int(attempts)), max(60, int(minutes) * 60)
 
-    def wait(self, email: str, ip: str) -> int:
-        """Seconds until this address may try this e-mail again; 0 when it may now."""
+    def attempt(self, email: str, ip: str) -> int:
+        """Count this try before the password is checked; returns the seconds until this address may try this
+        e-mail again (0: go on, then call failed() or succeeded()). Counted first: checked first and counted only
+        after the slow password hash, a burst of requests sent at once all passed the check (24 guesses instead of
+        5). A try this address is refused does not count towards the account's cap (one address would reach it,
+        keeping the owner out everywhere) and does not make the pause longer."""
         pair, account = _keys(email, ip)
-        waits = [max(0, self.r.ttl(k)) for k, cap in ((pair, self.attempts), (account, ACCOUNT_CAP))
-                 if int(self.r.get(k) or 0) >= cap]
-        return max(waits, default=0)
+        for k, cap, window in ((pair, self.attempts, self.seconds), (account, ACCOUNT_CAP, ACCOUNT_WINDOW)):
+            n = self.r.incr(k)
+            if n == 1:
+                self.r.expire(k, window)
+            if n > cap:
+                return max(1, self.r.ttl(k))
+        return 0
 
     def failed(self, email: str, ip: str) -> None:
-        pair, account = _keys(email, ip)
-        n = self.r.incr(pair)
-        if n == 1 or n >= self.attempts:  # the pause runs from the last wrong password
+        pair, _ = _keys(email, ip)
+        if int(self.r.get(pair) or 0) >= self.attempts:  # the pause runs from the last wrong password
             self.r.expire(pair, self.seconds)
-        if self.r.incr(account) == 1:
-            self.r.expire(account, ACCOUNT_WINDOW)
 
     def recent_failures(self, email: str) -> int:
         """Wrong passwords for this e-mail from all addresses within the last ACCOUNT_WINDOW."""
         return int(self.r.get(_keys(email, "")[1]) or 0)
 
     def succeeded(self, email: str, ip: str) -> None:
-        self.r.delete(_keys(email, ip)[0])
+        pair, account = _keys(email, ip)
+        self.r.delete(pair)
+        # the right password is not a wrong one (recent_failures); gone meanwhile (expired), it is not left at -1
+        if self.r.decr(account) <= 0:
+            self.r.delete(account)

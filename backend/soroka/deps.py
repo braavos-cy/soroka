@@ -168,7 +168,8 @@ def connector_token() -> str | None:
 
 def connector(request: Request) -> Principal:
     tok, expected = request.headers.get("x-connector-token", ""), connector_token()
-    if not tok or expected is None or not hmac.compare_digest(tok, expected):
+    # compared as bytes: compare_digest refuses str with non-ASCII characters (a TypeError, answered 500)
+    if not tok or expected is None or not hmac.compare_digest(tok.encode("latin-1", "replace"), expected.encode()):
         raise HTTPException(401, "bad_connector_token")
     return Principal(user=None, connector=True)
 

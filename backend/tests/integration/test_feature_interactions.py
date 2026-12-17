@@ -464,3 +464,61 @@ def test_a_page_in_russian_and_greek_is_read_in_both(api):
     r = api.get(f"/api/documents/{doc}/download?kind=pdf")
     layer = pdfium.PdfDocument(r.content)[0].get_textpage().get_text_bounded()
     assert "συμβαλλόμενοι" in layer and "Договор" in layer and layer.count("Συμβόλαιο") == 1
+
+
+# ---------------------------------------------------------------- sign-in requests sent at the same time
+def _user_with_2fa(email: str) -> tuple[str, list[str]]:
+    import pyotp
+
+    from soroka.security import hash_password, new_recovery_codes
+    codes, hashes = new_recovery_codes()
+    with SessionLocal() as db:
+        db.add(m.User(email=email, password_hash=hash_password("Parallel-sign-in-1"), totp_enabled=True,
+                      totp_secret=pyotp.random_base32(), recovery_codes=hashes))
+        db.commit()
+    return email, codes
+
+
+def _code_step(email: str) -> str:
+    """A new browser signs in with the right password: the session waiting for the code."""
+    from fastapi.testclient import TestClient
+
+    from soroka.main import app
+    c = TestClient(app, headers={"X-Requested-With": "soroka"})
+    r = c.post("/api/auth/login", json={"email": email, "password": "Parallel-sign-in-1"})
+    assert r.json() == {"next": "totp"}, r.text
+    return c.cookies.get("soroka_session")
+
+
+def _at_once(bodies: list[tuple[str, dict]]) -> list[int]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from fastapi.testclient import TestClient
+
+    from soroka.main import app
+
+    def send(cb):
+        c = TestClient(app, headers={"X-Requested-With": "soroka"}, cookies={"soroka_session": cb[0]})
+        return c.post("/api/auth/totp/verify", json=cb[1]).status_code
+    with ThreadPoolExecutor(len(bodies)) as ex:
+        return list(ex.map(send, bodies))
+
+
+def test_wrong_codes_sent_at_once_still_lock_the_account():
+    """29 wrong codes sent at the same time were all checked (each counted from the same old count): the account
+    was never locked."""
+    email, _ = _user_with_2fa("parallel-codes@example.com")
+    cookie = _code_step(email)
+    out = _at_once([(cookie, {"code": f"{i:06d}"}) for i in range(12)])
+    assert sorted(out) == [401] * 5 + [423] * 7
+    with SessionLocal() as db:
+        assert db.query(m.User).filter_by(email=email).one().locked_until is not None
+
+
+def test_a_recovery_code_works_once_even_sent_at_once():
+    """One recovery code sent on several sign-ins at the same time opened every one of them."""
+    email, codes = _user_with_2fa("parallel-recovery@example.com")
+    cookies = [_code_step(email) for _ in range(4)]
+    assert sorted(_at_once([(c, {"recovery_code": codes[0]}) for c in cookies])) == [200, 401, 401, 401]
+    with SessionLocal() as db:
+        assert len(db.query(m.User).filter_by(email=email).one().recovery_codes) == 9

@@ -32,7 +32,9 @@ export default function Login({ step, onDone }: { step: string; onDone: () => vo
     if (r.next === 'done') onDone(); else setCur(r.next)
   }) }
   const doVerify = (e: React.FormEvent) => { e.preventDefault(); run(async () => {
-    await api('/api/auth/totp/verify', { body: useRecovery ? { recovery_code: code } : { code, remember } }); onDone()
+    try { await api('/api/auth/totp/verify', { body: useRecovery ? { recovery_code: code } : { code, remember } }) }
+    catch (e: any) { if (e.detail !== 'already_verified') throw e }  // entered in another tab meanwhile
+    onDone()
   }) }
   const doEnable = (e: React.FormEvent) => { e.preventDefault(); run(async () => {
     const r = await api('/api/auth/totp/enable', { body: { code, remember } }); setCodes(r.recovery_codes)

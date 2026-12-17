@@ -48,6 +48,12 @@ class FakeRedis:
         self.data[k] = (n, v[1] if v else None)
         return n
 
+    def decr(self, k):
+        v = self._live(k)
+        n = int(v[0]) - 1 if v else -1
+        self.data[k] = (n, v[1] if v else None)
+        return n
+
     def expire(self, k, sec):
         if self._live(k) is not None:
             self.data[k] = (self.data[k][0], time.time() + sec)
@@ -102,6 +108,11 @@ class FakeQuery:
 class FakeDB:
     def __init__(self, users=(), settings=None):
         self.users, self.added, self.settings = list(users), [], settings or {}
+        self.locked = []  # rows read again with a lock (db.refresh(..., with_for_update=True))
+
+    def refresh(self, obj, with_for_update=None):
+        if with_for_update:
+            self.locked.append(obj)
 
     def add(self, obj):
         if isinstance(obj, m.Session) and obj.user is None:  # the relationship SQLAlchemy would load
@@ -220,11 +231,25 @@ def test_inactive_user_cannot_log_in(r):
 
 def test_throttle_pause_runs_out():
     t = LoginThrottle(FakeRedis(), attempts=2, minutes=1)
+    assert t.attempt("a@x", "ip") == 0
     t.failed("a@x", "ip")
-    assert t.wait("a@x", "ip") == 0
+    assert t.attempt("a@x", "ip") == 0
     t.failed("a@x", "ip")
-    assert 0 < t.wait("a@x", "ip") <= 60
-    assert t.wait("a@x", "other-ip") == 0 and t.wait("b@x", "ip") == 0
+    assert 0 < t.attempt("a@x", "ip") <= 60
+    assert t.attempt("a@x", "other-ip") == 0 and t.attempt("b@x", "ip") == 0
+
+
+def test_throttle_counts_a_try_before_the_password_is_checked():
+    """Requests sent at the same time: each is counted on arrival, so only `attempts` of them get checked."""
+    r = FakeRedis()
+    t = LoginThrottle(r, attempts=5, minutes=15)
+    assert [t.attempt("a@x", "ip") == 0 for _ in range(8)] == [True] * 5 + [False] * 3
+    # tries this address was refused do not count towards the account's cap (it would keep the owner out)
+    assert t.recent_failures("a@x") == 5
+    t2 = LoginThrottle(r, attempts=5, minutes=15)
+    assert t2.attempt("a@x", "other-ip") == 0
+    t2.succeeded("a@x", "other-ip")  # the right password is not counted as a wrong one
+    assert t.recent_failures("a@x") == 5
 
 
 # ---------------------------------------------------------------- 2FA
@@ -252,6 +277,80 @@ def test_wrong_totp_codes_lock_the_account(r):
         assert _status(_verify, db, s, "000000") == (401, "invalid_code")
     assert u.locked_until is not None
     assert _status(_verify, db, s, pyotp.TOTP(u.totp_secret).now()) == (423, "account_locked")
+
+
+def test_wrong_codes_are_counted_on_a_locked_row(r):
+    """The count of wrong codes and the recovery codes left are read again with the row locked: requests sent at
+    the same time each counted from the same old value."""
+    u = _user(totp=True)
+    db, s = FakeDB([u]), _session(u)
+    _status(_verify, db, s, "000000")
+    codes, u.recovery_codes = auth.new_recovery_codes()
+    auth.totp_verify(auth.CodeIn(recovery_code=codes[0]), _request(headers={"x-requested-with": "soroka"}),
+                     Response(), _session(u), db)
+    assert db.locked == [u, u]
+    _status(auth.reauth, auth.ReauthIn(password="wrong"), _request(), deps.Principal(user=u, session=s), db)
+    _status(auth.change_password, auth.PasswordIn(current_password="wrong", new_password="x"), _request(),
+            deps.Principal(user=u, session=s), db)
+    assert db.locked == [u] * 4
+
+
+def test_code_on_a_signed_in_session_is_no_reauthentication(r):
+    """Sensitive actions need the password and the code (/reauth): the code alone did it here."""
+    u = _user(totp=True)
+    s = _session(u, mfa_ok=True)
+    assert _status(_verify, FakeDB([u]), s, pyotp.TOTP(u.totp_secret).now()) == (409, "already_verified")
+    assert s.reauth_at is None
+
+
+def _setup(db, s):
+    return auth.totp_setup(_request(headers={"x-requested-with": "soroka"}), s, db)["secret"]
+
+
+def _enable(db, s, secret):
+    return auth.totp_enable(auth.CodeIn(code=pyotp.TOTP(secret).now()),
+                            _request(headers={"x-requested-with": "soroka"}), Response(), s, db)
+
+
+def test_first_2fa_setup(r):
+    u = _user()
+    db, s = FakeDB([u]), _session(u)
+    secret = _setup(db, s)
+    assert not u.totp_enabled and u.totp_secret is None
+    assert len(_enable(db, s, secret)["recovery_codes"]) == 10
+    assert u.totp_enabled and u.totp_secret == secret and u.totp_pending_secret is None and s.mfa_ok
+
+
+def test_setting_2fa_up_again_keeps_the_old_codes_until_a_new_one_is_entered(r):
+    u = _user(totp=True)
+    old = u.totp_secret
+    db, s = FakeDB([u]), _session(u, mfa_ok=True, reauth_at=now())
+    new = _setup(db, s)  # ... and the dialog is closed
+    assert u.totp_secret == old
+    assert _verify(db, _session(u), pyotp.TOTP(old).now()) == {"ok": True}  # the phone's codes still work
+    assert _status(auth.totp_enable, auth.CodeIn(code=pyotp.TOTP(old).now()),
+                   _request(headers={"x-requested-with": "soroka"}), Response(), s, db) == (400, "invalid_code")
+    _enable(db, s, new)
+    assert u.totp_secret == new and u.totp_pending_secret is None
+
+
+def test_settings_that_weaken_sign_in_need_reauth():
+    from soroka.api.admin import _weakens_sign_in
+    from soroka.appsettings import DEFAULTS
+    for k, v in (("require_2fa", False), ("lockout_attempts", 10), ("lockout_minutes", 5),
+                 ("trusted_device_days", 60)):
+        assert _weakens_sign_in(DEFAULTS, {**DEFAULTS, k: v}), k
+    assert _weakens_sign_in({**DEFAULTS, "remember_devices": False}, DEFAULTS)
+    for k, v in (("lockout_attempts", 3), ("lockout_minutes", 60), ("trusted_device_days", 7),
+                 ("remember_devices", False), ("trash_days", 1)):
+        assert not _weakens_sign_in(DEFAULTS, {**DEFAULTS, k: v}), k
+    assert not _weakens_sign_in(DEFAULTS, DEFAULTS)
+
+
+def test_connector_token_with_other_characters_is_refused(monkeypatch):
+    monkeypatch.setattr(deps, "connector_token", lambda: "x" * 30)
+    assert _status(deps.connector, _request(headers={"x-connector-token": "\xe9\xe9"})) == (401, "bad_connector_token")
+    assert deps.connector(_request(headers={"x-connector-token": "x" * 30})).connector
 
 
 def test_totp_verify_needs_the_csrf_header(r):

@@ -28,6 +28,8 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(20), default="user")  # user | admin
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     totp_secret: Mapped[str | None] = mapped_column(String(64))
+    # a new secret being set up: replaces totp_secret only once a code from it is entered (api/auth.py totp_enable)
+    totp_pending_secret: Mapped[str | None] = mapped_column(String(64))
     totp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     recovery_codes: Mapped[list] = mapped_column(JSON, default=list)  # argon2 hashes
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)

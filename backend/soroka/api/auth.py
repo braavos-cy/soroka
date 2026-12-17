@@ -32,20 +32,30 @@ def _check_locked(db: DB, u: m.User, ip: str, status: int = 423, detail: str = "
         raise HTTPException(status, detail)
 
 
+def _lock_user(db: DB, u: m.User) -> None:
+    """Read the user's row again and lock it until the commit. The counters below (wrong codes, the recovery codes
+    left) are read, changed and written back: requests sent at the same time each started from the same old value,
+    so 29 wrong codes sent at once were all checked without locking the account, and one recovery code opened 6
+    sessions. Call before _check_locked."""
+    db.refresh(u, with_for_update=True)
+
+
 def _failed_attempt(db: DB, u: m.User) -> None:
     """A wrong 2FA code (or a wrong password inside a session: re-auth, password change) counts towards the account
     lockout (2FA codes were limited only per IP, so with the password known they could be guessed from many
-    addresses). Wrong passwords at the login are throttled per e-mail + address instead (_throttle). Caller commits."""
+    addresses). Wrong passwords at the login are throttled per e-mail + address instead (_throttle). The row is
+    locked (_lock_user); caller commits."""
     u.failed_logins += 1
     if u.failed_logins >= appsettings.get(db, "lockout_attempts"):
         u.locked_until = now() + timedelta(minutes=appsettings.get(db, "lockout_minutes"))
         u.failed_logins = 0
 
 
-def _totp_ok(u: m.User, code: str) -> bool:
-    """A valid 2FA code that has not been used yet: a code seen once (it stays valid for up to 90 s) is refused."""
+def _totp_ok(u: m.User, code: str, secret: str | None = None) -> bool:
+    """A valid 2FA code that has not been used yet: a code seen once (it stays valid for up to 90 s) is refused.
+    secret: another one than the user's own (a new one being set up)."""
     code = (code or "").replace(" ", "")
-    if not verify_totp(u.totp_secret, code):
+    if not verify_totp(secret or u.totp_secret, code):
         return False
     return bool(redis().set(f"totp:used:{u.id}:{code}", 1, nx=True, ex=120))
 
@@ -70,7 +80,7 @@ def login(body: LoginIn, request: Request, response: Response, db: DB = Depends(
     ip_limit(redis(), ip)
     email = body.email.strip().lower()
     throttle = _throttle(db)
-    if throttle.wait(email, ip):
+    if throttle.attempt(email, ip):
         # the same for every e-mail, with or without an account: it tells nothing about which ones exist
         audit(db, None, "login_throttled", body.email[:200], ip)
         db.commit()
@@ -92,6 +102,9 @@ def login(body: LoginIn, request: Request, response: Response, db: DB = Depends(
     response.set_cookie(COOKIE, token, httponly=True, secure=settings().cookie_secure, samesite="strict",
                         max_age=settings().session_hours * 3600, path="/")
     s = db.get(m.Session, sha256(token))
+    # a sign-in that needs no code resets the count of wrong codes (_finish_login): not while one is being counted,
+    # and the risk check below sees the count as it is now
+    _lock_user(db, u)
     step = "done"
     if u.totp_enabled:
         # the code is asked only when something about this sign-in looks unusual (soroka/devices.py)
@@ -138,7 +151,12 @@ def totp_verify(body: CodeIn, request: Request, response: Response, s: m.Session
                 db: DB = Depends(get_db)):
     _check_csrf(request)
     ip_limit(redis(), client_ip(request))
+    if s.mfa_ok:
+        # the code was entered (or not needed) already: entering it again here worked as a re-authentication
+        # without the password (sensitive actions need /reauth: password and code)
+        raise HTTPException(409, "already_verified")
     u = s.user
+    _lock_user(db, u)
     _check_locked(db, u, client_ip(request))
     ok = (body.code and _totp_ok(u, body.code)) or \
          (body.recovery_code and use_recovery_code(u, body.recovery_code))
@@ -160,14 +178,16 @@ def totp_verify(body: CodeIn, request: Request, response: Response, s: m.Session
 
 @router.post("/totp/setup")
 def totp_setup(request: Request, s: m.Session = Depends(session_partial), db: DB = Depends(get_db)):
-    """Start TOTP enrolment. Allowed for first-time setup, or when re-authenticated."""
+    """Start TOTP enrolment. Allowed for first-time setup, or when re-authenticated. The new secret is kept apart
+    until a code from it is entered (/totp/enable): it replaced the one in use at once, so setting 2FA up again and
+    closing the dialog left the phone's codes refused (found out at a later sign-in, maybe weeks later)."""
     _check_csrf(request)
     u = s.user
     if u.totp_enabled and not _recent_reauth(s):
         raise HTTPException(403, "reauth_required")
-    u.totp_secret = new_totp_secret()
+    u.totp_pending_secret = new_totp_secret()
     db.commit()
-    return {"secret": u.totp_secret, "uri": totp_uri(u.totp_secret, u.email)}
+    return {"secret": u.totp_pending_secret, "uri": totp_uri(u.totp_pending_secret, u.email)}
 
 
 @router.post("/totp/enable")
@@ -177,12 +197,12 @@ def totp_enable(body: CodeIn, request: Request, response: Response, s: m.Session
     u = s.user
     if u.totp_enabled and not _recent_reauth(s):
         raise HTTPException(403, "reauth_required")
-    if not _totp_ok(u, body.code):
+    if not u.totp_pending_secret or not _totp_ok(u, body.code, u.totp_pending_secret):
         raise HTTPException(400, "invalid_code")
     codes, hashes = new_recovery_codes()
     if u.totp_enabled:  # set up again (a new phone): browsers trusted with the old one are not trusted any more
         devices.forget(db, u, request.cookies.get(devices.DEVICE_COOKIE), client_ip(request))
-    u.totp_enabled = True
+    u.totp_secret, u.totp_pending_secret, u.totp_enabled = u.totp_pending_secret, None, True
     u.recovery_codes = hashes
     first_login = not s.mfa_ok
     if first_login and body.remember:
@@ -203,7 +223,7 @@ def totp_disable(request: Request, p: Principal = Depends(ui_user), db: DB = Dep
     if not _recent_reauth(p.session):
         raise HTTPException(403, "reauth_required")
     p.user.totp_enabled = False
-    p.user.totp_secret = None
+    p.user.totp_secret = p.user.totp_pending_secret = None
     p.user.recovery_codes = []
     devices.forget(db, p.user)  # set up again later, it starts from no trusted browsers
     audit(db, p, "totp_disabled", p.user.email, client_ip(request))
@@ -237,6 +257,7 @@ def reauth(body: ReauthIn, request: Request, p: Principal = Depends(ui_user), db
         raise HTTPException(403, "session_required")
     ip_limit(redis(), client_ip(request))
     u = p.user
+    _lock_user(db, u)
     _check_locked(db, u, client_ip(request))
     if not verify_password(u.password_hash, body.password):
         _failed_attempt(db, u)
@@ -290,6 +311,7 @@ def change_password(body: PasswordIn, request: Request, p: Principal = Depends(c
         raise HTTPException(403, "session_required")
     # the current password is guessed no faster here than at the login (a session left open somewhere)
     ip_limit(redis(), client_ip(request))
+    _lock_user(db, p.user)
     _check_locked(db, p.user, client_ip(request))
     if not verify_password(p.user.password_hash, body.current_password):
         _failed_attempt(db, p.user)

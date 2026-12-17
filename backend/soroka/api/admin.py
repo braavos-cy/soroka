@@ -87,7 +87,7 @@ def update_user(uid: int, body: UserPatch, request: Request, p: Principal = Depe
             db.query(m.Session).filter_by(user_id=u.id).delete()
             devices.forget(db, u)
     if body.reset_2fa:
-        u.totp_enabled, u.totp_secret, u.recovery_codes = False, None, []
+        u.totp_enabled, u.totp_secret, u.totp_pending_secret, u.recovery_codes = False, None, None, []
         db.query(m.Session).filter_by(user_id=u.id).delete()
         devices.forget(db, u)  # browsers trusted with the lost phone's codes
         # a 2FA reset is mostly a lost or stolen phone: an API token made from that account (a full one skips 2FA)
@@ -129,16 +129,26 @@ def get_settings(p: Principal = Depends(admin), db: DB = Depends(get_db)):
     return appsettings.all_settings(db)
 
 
+def _weakens_sign_in(before: dict, after: dict) -> bool:
+    """A change that makes sign-ins easier to get past: 2FA no longer required, more wrong codes before the lock,
+    a shorter lock, browsers remembered (the code skipped) or remembered for longer."""
+    def got(k, op):
+        return k in after and op(after[k], before.get(k, after[k]))
+    return (got("require_2fa", lambda a, b: b and not a) or got("lockout_attempts", lambda a, b: a > b)
+            or got("lockout_minutes", lambda a, b: a < b) or got("remember_devices", lambda a, b: a and not b)
+            or got("trusted_device_days", lambda a, b: a > b))
+
+
 @router.put("/settings")
 def put_settings(body: dict, request: Request, p: Principal = Depends(admin), db: DB = Depends(get_db)):
     before = appsettings.all_settings(db)
-    if body.get("require_2fa") is False and before.get("require_2fa"):
-        require_reauth(p)  # weakening security requires a fresh re-auth
     try:
         appsettings.set_many(db, body)
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     after = appsettings.all_settings(db)
+    if _weakens_sign_in(before, after):
+        require_reauth(p)  # weakening security requires a fresh re-auth (nothing is committed before this)
     audit(db, p, "settings_changed", "", client_ip(request),
           changes={k: [before.get(k), v] for k, v in after.items() if before.get(k) != v})
     db.commit()
