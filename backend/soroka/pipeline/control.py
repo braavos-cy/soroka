@@ -13,7 +13,7 @@ from .. import models as m
 from .. import reactions
 from ..db import SessionLocal, now
 from ..jobs import enqueue_document, enqueue_page
-from ..search import current_page_ids, documents_with_page, index_document
+from ..search import NO_TEXT, current_page_ids, documents_with_page, index_document
 from .recipe import normalize
 
 log = logging.getLogger("soroka.pipeline")
@@ -33,7 +33,8 @@ def finalize_document(document_id: int) -> None:
     try:
         # row lock: page jobs finishing at the same time finalize one after the other, not interleaved
         db.execute(sa_text("SELECT id FROM document WHERE id = :i FOR UPDATE"), {"i": document_id})
-        doc = db.get(m.Document, document_id)
+        # without its text: all but the last page job return before it is rebuilt (a few MB for a long document)
+        doc = db.get(m.Document, document_id, options=NO_TEXT)
         if doc is None or doc.current_version_id is None or doc.trashed_at is not None or doc.status == "stopped":
             return
         v = db.get(m.DocumentVersion, doc.current_version_id)

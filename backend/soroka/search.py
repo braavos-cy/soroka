@@ -6,7 +6,7 @@ import bisect
 import re
 
 from sqlalchemy import func, literal, text
-from sqlalchemy.orm import Session as DB
+from sqlalchemy.orm import Session as DB, defer
 
 from . import models as m
 
@@ -185,9 +185,16 @@ def current_page_ids(db: DB, doc: m.Document) -> list[int]:
     return list(v.page_ids) if v else []
 
 
+# A document's text columns (all its pages' text, the search text, the search vector), for loading a document
+# without them: up to a few MB for a long document, loaded only when used
+NO_TEXT = (defer(m.Document.content), defer(m.Document.search_text), defer(m.Document.search_vector))
+
+
 def documents_with_page(db: DB, page_id: int) -> list[m.Document]:
-    """The documents whose current version contains the page (a page can be in several: a split, a combine)."""
-    return db.query(m.Document).join(m.DocumentVersion, m.DocumentVersion.id == m.Document.current_version_id) \
+    """The documents whose current version contains the page (a page can be in several: a split, a combine).
+    Without their text (asked on every page job)."""
+    return db.query(m.Document).options(*NO_TEXT) \
+        .join(m.DocumentVersion, m.DocumentVersion.id == m.Document.current_version_id) \
         .filter(m.DocumentVersion.page_ids.op("@>")(func.jsonb_build_array(page_id))).all()
 
 
@@ -201,10 +208,12 @@ def _term_query(db: DB, term: str):
     q = _any_config(lex)
     if len(t) >= 4 and not t.isdigit():
         # typo tolerance, only for a word the documents do not contain as typed: a correctly spelled word must
-        # not drag in look-alikes (доходах -> походах)
-        known = db.execute(text("SELECT 1 FROM search_word WHERE word LIKE :p LIMIT 1"),
-                           {"p": t.replace("\\", "").replace("%", "").replace("_", "") + "%"}).first()
-        if known is None:
+        # not drag in look-alikes (доходах -> походах). Known: the first vocabulary word from t on in byte order
+        # starts with t. Not LIKE 't%': once the statement is prepared (from its 6th run on a connection) that plan
+        # cannot use the index and read all the words, 11 ms at 128k words, for every typo.
+        known = db.execute(text("SELECT word FROM search_word WHERE word ~>=~ :t ORDER BY word USING ~<~ LIMIT 1"),
+                           {"t": t}).scalar()
+        if not (known or "").startswith(t):
             similar = [r[0] for r in db.execute(
                 text("SELECT word FROM search_word WHERE word % :t AND word <> :t AND similarity(word, :t) >= :s "
                      "ORDER BY similarity(word, :t) DESC LIMIT 3"), {"t": t, "s": FUZZY_MIN_SIMILARITY}).all()]
@@ -224,12 +233,16 @@ def _phrase_config(s: str) -> str:
     return "greek" if GREEK.search(s) else "russian"
 
 
-def _is_stop_word(db: DB, term: str) -> bool:
+def _stop_words(db: DB, terms: list[str]) -> set[str]:
     """о, и, в, the, of …: words the index does not keep in that language. Searching for them only adds noise —
-    as a prefix in the other language's index "о" matched октября, общества and every other о-word."""
-    t = norm(term.lower())
-    return bool(db.execute(text("SELECT numnode(to_tsquery('russian', :t)) = 0 OR numnode(to_tsquery('english', :t)) = 0"),
-                           {"t": t}).scalar())
+    as a prefix in the other language's index "о" matched октября, общества and every other о-word.
+    All the query's words in one question."""
+    if not terms:
+        return set()
+    return {t for t, in db.execute(text(
+        "SELECT t FROM unnest(CAST(:t AS text[])) t "
+        "WHERE numnode(to_tsquery('russian', t)) = 0 OR numnode(to_tsquery('english', t)) = 0"),
+        {"t": [norm(term.lower()) for term in terms]})}
 
 
 # Each word of a query costs a few database lookups (stop word, typo tolerance): words beyond these are ignored, so
@@ -300,7 +313,8 @@ def build_tsquery(db: DB, q: str):
 
 def _build_words_tsquery(db: DB, q: str):
     parts = parse_query(q)
-    meaningful = [(op, term) for op, term in parts if not _is_stop_word(db, term)]
+    stop = _stop_words(db, [term for _, term in parts])
+    meaningful = [(op, term) for op, term in parts if norm(term.lower()) not in stop]
     if any(op != "NOT" for op, _ in meaningful):  # a query made only of such words is searched as typed
         parts = meaningful
     expr = None

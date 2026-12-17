@@ -29,7 +29,7 @@ from ..jobs import enqueue_document, enqueue_finalize, enqueue_page
 from ..pdfout import has_pdf, write_pdf
 from ..pipeline.control import reject, resume_processing, stop_page, stop_processing_many, worst
 from ..pipeline.recipe import add_version, apply_edit, default_recipe, lock_page, normalize
-from ..search import (HIT_PARTS, build_tsquery, current_page_ids, documents_with_page, exact_filters, exact_hit_filter,
+from ..search import (HIT_PARTS, NO_TEXT, build_tsquery, current_page_ids, documents_with_page, exact_filters, exact_hit_filter,
                       headlines_by_part, index_document, index_documents, locate_hits, merge_hits, phrase_match, rank, split_hits)
 from ..purge import purge
 from ..security import new_token
@@ -82,10 +82,10 @@ _is_queued = or_(m.Document.status == "queued", and_(m.Document.status == "proce
 _is_processing = and_(m.Document.status == "processing", not_(_waiting))
 
 
-# A document's text columns (all its pages' text, the search text, the search vector), not loaded where they are not
-# used: read for 200 documents of the list they took 130 ms of the database's time, the rest of the rows 1 ms (and
-# 10-15 ms for one long document, which its open viewer asks for every 2.5 s while it is processed)
-_NO_TEXT = (defer(m.Document.content), defer(m.Document.search_text), defer(m.Document.search_vector))
+# A document's text columns, not loaded where they are not used: read for 200 documents of the list they took 130 ms
+# of the database's time, the rest of the rows 1 ms (and 10-15 ms for one long document, which its open viewer asks
+# for every 2.5 s while it is processed)
+_NO_TEXT = NO_TEXT
 
 
 def _ids(s: str | None) -> list[int]:
@@ -421,7 +421,8 @@ def get_document(doc_id: int, p: Principal = Depends(ui_user), db: DB = Depends(
     if d is None:
         raise HTTPException(404)
     ids = current_page_ids(db, d)
-    pages = {pg.id: pg for pg in db.query(m.Page).filter(m.Page.id.in_(ids or [-1])).all()}
+    # without the pages' text, which is not shown here (half the time of a 200-page document)
+    pages = {pg.id: pg for pg in db.query(m.Page).options(defer(m.Page.text)).filter(m.Page.id.in_(ids or [-1])).all()}
     ev = d.ingest_event
     files = db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all()
     versions = db.query(m.DocumentVersion).filter_by(document_id=d.id).order_by(m.DocumentVersion.number).all()
