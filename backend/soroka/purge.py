@@ -7,6 +7,8 @@ deleted only if no row has that content any more, checked under the lock ingest 
 upload of the same file at that moment either finished first (its row is seen, the file stays) or waits and then
 stores the file again."""
 import logging
+import re
+import time
 
 from sqlalchemy import event, text
 from sqlalchemy.orm import Session
@@ -19,6 +21,9 @@ from .storage import storage
 
 log = logging.getLogger("soroka.purge")
 _PENDING = "purge_files"
+ORPHAN_MIN_AGE = 24 * 3600  # a stored original no file row names is deleted once it is this old (seconds) ...
+ORPHAN_MAX = 20  # ... unless there are more such files than this (and than 1 in 20 of the old ones)
+_SHA = re.compile(r"[0-9a-f]{64}")
 
 
 def purge(db: DB, *docs: m.Document) -> None:
@@ -94,3 +99,50 @@ def _pages_used_elsewhere(db: DB, page_ids: set[int], doc_ids: list[int]) -> set
         "SELECT DISTINCT CAST(e AS int) FROM document_version v CROSS JOIN LATERAL jsonb_array_elements_text(v.page_ids) e "
         "WHERE v.page_ids @> ANY(CAST(:probes AS jsonb[])) AND v.document_id <> ALL(:docs) AND CAST(e AS int) = ANY(:ids)"),
         {"probes": [f"[{p}]" for p in page_ids], "docs": doc_ids, "ids": list(page_ids)})}
+
+
+def sweep_orphan_originals(db: DB, min_age: float = ORPHAN_MIN_AGE) -> int:
+    """Delete stored originals that no file row names, once older than `min_age`: an ingest that failed after the
+    file was written (a database error, the API stopped) left it on disk for good. Only files named like the store
+    names them (originals/<ab>/<sha256>); anything else is left alone. Checked again under the lock ingest and purge
+    take on the same contents (lock_originals): an upload of the same file at that moment either committed its row
+    first (the file stays) or waits and then stores the file again. Commits. Returns the number deleted."""
+    root, cutoff = storage().path("originals"), time.time() - min_age
+    old = {}
+    for p in root.glob("*/*"):
+        if _SHA.fullmatch(p.name) and p.parent.name == p.name[:2]:
+            try:
+                if p.stat().st_mtime < cutoff:
+                    old[p.name] = f"originals/{p.parent.name}/{p.name}"
+            except FileNotFoundError:
+                pass
+    used = _referenced(db, old)
+    orphans = {sha: key for sha, key in old.items() if sha not in used}
+    if not orphans:
+        return 0
+    if len(orphans) > max(ORPHAN_MAX, len(old) // 20):
+        # failed ingests leave one now and then: this many means the files and the database do not belong together
+        # (a restore half done, the wrong database): nothing is deleted until someone has looked
+        log.error("%d of %d stored originals have no file row: none deleted (files and database do not match?)",
+                  len(orphans), len(old))
+        return 0
+    lock_originals(db, orphans)
+    used = _referenced(db, orphans)
+    n = 0
+    for sha, key in orphans.items():
+        if sha not in used:
+            storage().delete(key)
+            n += 1
+    db.commit()  # releases the locks
+    return n
+
+
+def _referenced(db: DB, blobs: dict[str, str]) -> set[str]:
+    """Those of these contents (sha256 -> stored key) a file row has, by content or by key."""
+    out, shas = set(), list(blobs)
+    for i in range(0, len(shas), 1000):
+        part = shas[i:i + 1000]
+        out |= {s for (s,) in db.query(m.FileOriginal.sha256).filter(m.FileOriginal.sha256.in_(part))}
+        out |= {k.rsplit("/", 1)[-1] for (k,) in db.query(m.FileOriginal.blob_key)
+                .filter(m.FileOriginal.blob_key.in_([blobs[s] for s in part]))}
+    return out

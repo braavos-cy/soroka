@@ -108,3 +108,50 @@ def test_streamed_original_is_checked_against_its_hash():
     assert storage().get(key) == data
     with pytest.raises(ValueError):
         storage().put_original_chunks(iter([b"other"]), hashlib.sha256(b"different").hexdigest())
+
+
+def test_control_characters_are_dropped_from_names_and_meta():
+    """A NUL in a file name or a meta field failed the database insert after the file was written (a 500, the
+    document lost, the file left on disk)."""
+    assert decode_name("a%00b.txt") == "ab.txt" and decode_name("a\x00b\x1f.txt") == "ab.txt"
+    md = _parse_meta('{"title": "t\\u0000", "caption": "line 1\\nline 2\\u0007", "extra": {"k\\u0000": ["v\\u0000"]}}')
+    assert (md.title, md.caption, md.extra) == ("t", "line 1\nline 2", {"k": ["v"]})
+
+
+def test_no_folders_above_from_a_zip():
+    files, _ = expand_zip(_zip({"../../escape.txt": b"x", "a/./../b/doc.pdf": b"%PDF-1"}))
+    assert [(parts, f.filename) for parts, f in files] == [([], "escape.txt"), (["a", "b"], "doc.pdf")]
+
+
+def test_zip_listing_too_many_files_is_refused_before_it_is_read(monkeypatch):
+    from soroka import ingest
+    monkeypatch.setattr(ingest, "MAX_ZIP_FILES", 3)
+    expand_zip(_zip({f"{i}.txt": b"x" for i in range(3)}))
+    with pytest.raises(ingest.ZipTooLarge):
+        expand_zip(_zip({f"{i}.txt": b"x" for i in range(4)}))
+    monkeypatch.setattr(ingest, "MAX_ZIP_DIRECTORY", 100)
+    with pytest.raises(ingest.ZipTooLarge):
+        expand_zip(_zip({f"{'long name ' * 5}{i}.txt": b"x" for i in range(2)}))
+
+
+def test_ole_files_only_as_office_documents():
+    ole = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 24
+    assert sniff("old.doc", ole) == ("office", "application/msword")
+    assert sniff("Sheet.XLS", ole) == ("office", "application/vnd.ms-excel")
+    assert sniff("locked.docx", ole)[0] == "office"  # a password-protected new one
+    assert sniff("setup.msi", ole)[0] == "unsupported" and sniff("mail.msg", ole)[0] == "unsupported"
+    assert sniff("noname", ole) == ("office", "application/msword")
+
+
+def test_originals_are_handed_out_with_an_extension_that_matches_the_content():
+    from soroka.api.documents import _safe_name
+    from soroka.formats import download_name
+    assert download_name("Invoice.hta", "image/jpeg") == "Invoice.hta.jpg"
+    assert download_name("scan.JPEG", "image/jpeg") == "scan.JPEG"
+    assert download_name("noname", "application/msword") == "noname.doc"
+    assert download_name("../../../tmp/x.pdf", "application/pdf") == "x.pdf"
+    assert download_name("..\\evil.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document") \
+        == "evil.docx"
+    assert download_name("", "image/png") == "file.png"
+    assert _safe_name("..") == "_" and _safe_name(".") == "_" and _safe_name("a\x00b") == "ab"
+    assert _safe_name("x" * 300 + ".pdf", 200) == "x" * 196 + ".pdf"

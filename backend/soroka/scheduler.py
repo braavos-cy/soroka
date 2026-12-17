@@ -1,5 +1,5 @@
-"""Periodic housekeeping: trash/rejected retention, storage-pressure rule, watched import dir,
-connector health alerts, expired sessions, pages left processing by a job that died. Runs as its own small container."""
+"""Periodic housekeeping: trash/rejected retention, storage-pressure rule, stored originals nothing uses, watched
+import dir, connector health alerts, expired sessions, pages left processing by a job that died. Runs as its own small container."""
 import logging
 import os
 import shutil
@@ -19,7 +19,7 @@ from .db import SessionLocal, now
 from .ingest import InFile, IngestMeta, IngestRejected, ensure_folder_path, ingest
 from .pipeline import handwriting
 from .pipeline.control import fail_orphaned_pages, requeue_lost_jobs
-from .purge import purge
+from .purge import purge, sweep_orphan_originals
 from .search import prune_vocabulary
 from .storage import storage
 
@@ -193,6 +193,9 @@ def connector_health(db) -> None:
 def _hourly() -> None:
     with SessionLocal() as db:
         retention(db)
+    with SessionLocal() as db:
+        if n := sweep_orphan_originals(db):
+            log.info("removed %d stored originals no file row names (an ingest that failed)", n)
     if n := cleanup_stale_uploads():
         log.info("removed %d abandoned upload sessions", n)
     if n := cleanup_tmp():

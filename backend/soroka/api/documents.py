@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session as DB, defer
 from .. import appsettings
 from .. import models as m
 from ..db import SessionLocal, contains_pattern, get_db, now
+from ..formats import download_name
 from ..deps import Principal, admin_reauth, audit, client_ip, ui_user
 from ..jobs import enqueue_document, enqueue_finalize, enqueue_page
 from ..pdfout import has_pdf, write_pdf
@@ -722,8 +723,9 @@ def download_original(file_id: int, rendition: bool = False, inline: bool = Fals
         raise HTTPException(404)
     _refuse_infected(db, file_ids=[fo.id])
     if rendition and fo.rendition_key:
-        return _file_response(fo.rendition_key, os.path.splitext(fo.filename)[0] + ".pdf", "application/pdf", inline)
-    return _file_response(fo.blob_key, fo.filename, fo.mime, inline)
+        return _file_response(fo.rendition_key, os.path.splitext(_original_name(fo))[0] + ".pdf", "application/pdf",
+                              inline)
+    return _file_response(fo.blob_key, _original_name(fo), fo.mime, inline)
 
 
 def _refuse_infected(db: DB, docs: list[m.Document] = (), file_ids: list[int] = ()) -> None:
@@ -737,8 +739,21 @@ def _refuse_infected(db: DB, docs: list[m.Document] = (), file_ids: list[int] = 
             raise HTTPException(403, "document_infected")
 
 
-def _safe_name(s: str) -> str:
-    return "".join(c for c in s if c not in '\\/:*?"<>|\n\r\t')[:150] or "document"
+def _safe_name(s: str, limit: int = 150) -> str:
+    """A name usable as a file or folder name on any system, in a zip too: no separators or control characters,
+    and no "." or ".." (a folder above: "../../x" in a zip lands outside the folder it is unpacked into)."""
+    s = "".join(c for c in s if c not in '\\/:*?"<>|' and c >= " " and c != "\x7f")
+    if len(s) > limit:  # cut before the extension, which stays
+        stem, ext = os.path.splitext(s)
+        s = stem[:limit - len(ext)] + ext if len(ext) <= 10 else s[:limit]
+    if s and not s.strip(". "):
+        return "_"
+    return s or "document"
+
+
+def _original_name(fo: m.FileOriginal) -> str:
+    """The name an original is handed out under (formats.download_name), safe in a zip too."""
+    return _safe_name(download_name(fo.filename, fo.mime), 200)
 
 
 @router.get("/documents/{doc_id}/download")
@@ -755,8 +770,8 @@ def download(doc_id: int, kind: str = "pdf", inline: bool = False, p: Principal 
         _refuse_infected(db, docs=[d])
         files = db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all()
         if len(files) == 1:
-            return _file_response(files[0].blob_key, files[0].filename, files[0].mime)
-        return zip_response([(f"{f.id}_{f.filename}", f.blob_key) for f in files], name + ".zip")
+            return _file_response(files[0].blob_key, _original_name(files[0]), files[0].mime)
+        return zip_response([(f"{f.id}_{_original_name(f)}", f.blob_key) for f in files], name + ".zip")
     raise HTTPException(400, "bad_kind")
 
 
@@ -779,7 +794,7 @@ def _zip_download_entries(db: DB, body: ZipIn) -> list[tuple[str, "ZipSource"]]:
             if d.status == "infected":  # left out: malware is never handed out
                 return
             files = db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all()
-            entries.extend((f"{name}/{f.filename}", f.blob_key) for f in files)
+            entries.extend((f"{name}/{_original_name(f)}", f.blob_key) for f in files)
 
     _zip_entries(db, body, add)
     return entries

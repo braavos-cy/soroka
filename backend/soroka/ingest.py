@@ -25,24 +25,29 @@ from .storage import storage
 
 BOT_PLATFORMS = m.BOT_PLATFORMS
 MAX_ZIP_FILES = 20000
+# the zip's list of files (its central directory), read whole by zipfile before the first file: a zip of a million
+# empty files took 0.75 GB of the API's memory and 20 s, before MAX_ZIP_FILES was applied
+MAX_ZIP_DIRECTORY = 20 * 1024 ** 2
 MAX_ZIP_TOTAL = 1024 ** 3  # unpacked size of one zip
 CHUNK = 1 << 20
 # what reading a damaged zip entry raises (bad CRC, broken deflate stream, a compression zipfile cannot read)
 _ZIP_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError)
 _PCT = re.compile(r"%[0-9A-Fa-f]{2}")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def decode_name(name: str) -> str:
-    """Undo URL-encoding some senders apply to file names ("%D0%96%20N%C2%BA" -> "Ж Nº")."""
+    """Undo URL-encoding some senders apply to file names ("%D0%96%20N%C2%BA" -> "Ж Nº"). Control characters are
+    dropped: a NUL ("%00") failed the database insert after the file was written (a 500, the file lost)."""
     name = (name or "").strip()
     if _PCT.search(name):
         try:
             dec = unquote(name, errors="strict")
             if dec and "\ufffd" not in dec:
-                return dec
+                name = dec
         except UnicodeDecodeError:
             pass
-    return name
+    return _CONTROL.sub("", name).strip()
 
 
 def with_extension(title: str, filename: str) -> str:
@@ -197,7 +202,10 @@ def expand_zip(src: bytes | BinaryIO, stack: contextlib.ExitStack | None = None
     than an entry's stated size), so a zip bomb is refused without inflating it. The zip stays open until `stack`
     closes."""
     out, skipped, total = [], [], 0
-    z = zipfile.ZipFile(io.BytesIO(src) if isinstance(src, bytes) else src)
+    if isinstance(src, bytes):
+        src = io.BytesIO(src)
+    _check_zip_directory(src)
+    z = zipfile.ZipFile(src)
     if stack is not None:
         stack.callback(z.close)
     infos = [i for i in z.infolist() if not i.is_dir()][:MAX_ZIP_FILES]
@@ -208,7 +216,9 @@ def expand_zip(src: bytes | BinaryIO, stack: contextlib.ExitStack | None = None
                 name = i.filename.encode("cp437").decode("cp866")
         except (UnicodeEncodeError, UnicodeDecodeError):
             pass
-        parts = [p for p in name.replace("\\", "/").split("/") if p]
+        # "." and ".." are no folders: they became folders named "..", and "../" in the names of exported zips
+        parts = [p for p in (_CONTROL.sub("", p).strip() for p in name.replace("\\", "/").split("/"))
+                 if p and p not in (".", "..")]
         if not parts or parts[-1].startswith(".") or "__MACOSX" in parts:
             continue
         if i.flag_bits & 0x1:  # password-protected: cannot be read (zipfile raised RuntimeError: a 500)
@@ -220,6 +230,19 @@ def expand_zip(src: bytes | BinaryIO, stack: contextlib.ExitStack | None = None
         total += i.file_size
         out.append((parts[:-1], InFile(parts[-1], zip_entry=(z, i))))
     return out, skipped
+
+
+class ZipTooLarge(Exception):
+    pass
+
+
+def _check_zip_directory(fp: BinaryIO) -> None:
+    """Refuse a zip listing more files than MAX_ZIP_FILES (or a list larger than MAX_ZIP_DIRECTORY) before zipfile
+    reads that list: only the end record, a few bytes at the end of the file, is read here."""
+    end = zipfile._EndRecData(fp)  # what ZipFile reads first (None: not a zip; ZipFile says so)
+    fp.seek(0)
+    if end and (end[zipfile._ECD_ENTRIES_TOTAL] > MAX_ZIP_FILES or end[zipfile._ECD_SIZE] > MAX_ZIP_DIRECTORY):
+        raise ZipTooLarge
 
 
 def ingest(db: DB, meta: IngestMeta, files: list[InFile], uploaded_by: int | None = None,
@@ -266,6 +289,9 @@ def _store_files(db: DB, meta: IngestMeta, ev: m.IngestEvent, files: list[InFile
         if kind == "zip":
             try:
                 inner_files, too_large = expand_zip(f.zip_source(stack), stack)
+            except ZipTooLarge:
+                skipped.append({"filename": f.filename, "reason": "file_too_large"})
+                continue
             except (zipfile.BadZipFile, NotImplementedError, RuntimeError, zlib.error, EOFError):  # damaged
                 skipped.append({"filename": f.filename, "reason": "unsupported_type"})
                 continue
@@ -298,7 +324,8 @@ def _store_files(db: DB, meta: IngestMeta, ev: m.IngestEvent, files: list[InFile
             if kind in ("unsupported", "zip"):
                 skipped.append({"filename": f.filename, "reason": "unsupported_type"})
                 continue
-            filename = decode_name(os.path.basename(f.filename))[:500]
+            # decoded first: "..%2F..%2Fx" is "../../x", a name with folders in it
+            filename = os.path.basename(decode_name(f.filename).replace("\\", "/"))[:500] or "file"
             sha = f.sha()
             dup = _find_duplicate(db, sha)
             if (dup is not None or sha in seen_sha) and not meta.combine:

@@ -4,6 +4,10 @@ import os
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff", ".bmp", ".gif", ".avif"}
 OFFICE_EXT = {".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".odp", ".rtf", ".txt", ".csv"}
 ZIP_OFFICE = {".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"}
+# OLE files that are documents: the old Office formats (and their templates and slide shows), and password-protected
+# new ones. Any other OLE file (an .msi installer, an Outlook message) was taken as a Word document, and handed out
+# again under its own name.
+OLE_OFFICE = {".doc", ".dot", ".xls", ".xlt", ".ppt", ".pps", ".pot", ".docx", ".xlsx", ".pptx"}
 # what can be uploaded: the types above, PDF, and zip archives (unpacked, each file inside checked again).
 # The UI checks the same list and limit before uploading (frontend/src/components/Upload.tsx: ACCEPT_EXT, MAX_FILE_MB).
 ACCEPT_EXT = IMAGE_EXT | OFFICE_EXT | {".pdf", ".zip"}
@@ -44,7 +48,11 @@ def sniff(filename: str, data: bytes) -> tuple[str, str]:
             return "office", _office_mime(ext)
         return "zip", "application/zip"
     if h.startswith(b"\xd0\xcf\x11\xe0"):  # OLE: doc/xls/ppt
-        return ("office", _office_mime(ext)) if ext in OFFICE_EXT else ("office", "application/msword")
+        if ext in OLE_OFFICE:
+            return "office", _office_mime(ext)
+        if not ext:  # a Word file that lost its name on the way: handed out as .doc (download_name)
+            return "office", "application/msword"
+        return "unsupported", "application/octet-stream"
     if h.startswith(b"{\\rtf"):
         return "office", "application/rtf"
     if ext == ".txt":  # plain text: shown as text, not converted to PDF and rendered
@@ -62,6 +70,29 @@ def _office_mime(ext: str) -> str:
         ".odt": "application/vnd.oasis.opendocument.text",
         ".ods": "application/vnd.oasis.opendocument.spreadsheet",
         ".odp": "application/vnd.oasis.opendocument.presentation",
-        ".doc": "application/msword", ".xls": "application/vnd.ms-excel",
-        ".ppt": "application/vnd.ms-powerpoint", ".rtf": "application/rtf",
+        ".doc": "application/msword", ".dot": "application/msword", ".xls": "application/vnd.ms-excel",
+        ".xlt": "application/vnd.ms-excel", ".ppt": "application/vnd.ms-powerpoint",
+        ".pps": "application/vnd.ms-powerpoint", ".pot": "application/vnd.ms-powerpoint", ".rtf": "application/rtf",
     }.get(ext, "application/octet-stream")
+
+
+# the extensions each stored type may be handed out with; the first is added to a name with none of them
+_MIME_EXT = {
+    "application/pdf": (".pdf",), "image/jpeg": (".jpg", ".jpeg", ".jpe", ".jfif"), "image/png": (".png",),
+    "image/webp": (".webp",), "image/tiff": (".tif", ".tiff"), "image/bmp": (".bmp",), "image/gif": (".gif",),
+    "image/avif": (".avif",), "image/heic": (".heic", ".heif"), "text/plain": (".txt",), "text/csv": (".csv",),
+    "application/msword": (".doc", ".dot"), "application/vnd.ms-excel": (".xls", ".xlt"),
+    "application/vnd.ms-powerpoint": (".ppt", ".pps", ".pot"), "application/rtf": (".rtf",),
+    **{_office_mime(e): (e,) for e in ZIP_OFFICE},
+}
+
+
+def download_name(filename: str, mime: str) -> str:
+    """The name a stored original is handed out under: no folder parts ("../../x" came in as a name), and an
+    extension that matches the content it was stored as. The sender's name was used as it was, so a photo sent as
+    "Invoice.hta" was saved as a program by whoever downloaded it; now it is "Invoice.hta.jpg"."""
+    name = os.path.basename((filename or "").replace("\\", "/")) or "file"
+    exts = _MIME_EXT.get(mime)
+    if exts and os.path.splitext(name)[1].lower() not in exts:
+        name += exts[0]
+    return name

@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -56,6 +57,21 @@ async def ingest_files(request: Request, files: list[UploadFile] | None = File(N
     return await run_in_threadpool(_ingest_sync, request, p, db, md, ids, in_files)
 
 
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")  # all but tab and line breaks
+
+
+def _clean(v):
+    """Control characters out of every text, nested ones too: a NUL failed the database insert (a 500) after the
+    files were written."""
+    if isinstance(v, str):
+        return _CONTROL.sub("", v)
+    if isinstance(v, dict):
+        return {_clean(k): _clean(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_clean(x) for x in v]
+    return v
+
+
 def _parse_meta(meta: str) -> IngestMeta:
     """`meta` JSON -> IngestMeta, every field checked against its type (a wrong one used to fail deep inside the
     ingest with a database error). Unknown fields are ignored."""
@@ -65,6 +81,7 @@ def _parse_meta(meta: str) -> IngestMeta:
         raise HTTPException(400, "bad_meta") from None
     if not isinstance(raw, dict):
         raise HTTPException(400, "bad_meta")
+    raw = _clean(raw)
     out = {}
     for k, v in raw.items():
         if k not in META_FIELDS or v is None:

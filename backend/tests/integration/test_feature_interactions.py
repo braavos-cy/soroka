@@ -522,3 +522,21 @@ def test_a_recovery_code_works_once_even_sent_at_once():
     assert sorted(_at_once([(c, {"recovery_code": codes[0]}) for c in cookies])) == [200, 401, 401, 401]
     with SessionLocal() as db:
         assert len(db.query(m.User).filter_by(email=email).one().recovery_codes) == 9
+
+
+# ---------------------------------------------------------------- files an ingest that failed left on disk
+def test_stored_originals_no_file_row_names_are_swept(api):
+    import time
+
+    from soroka.purge import sweep_orphan_originals
+    from soroka.storage import storage
+
+    [d] = api.upload([("kept.txt", "этот файл остаётся".encode())])
+    lost_key = storage().put_original("файл без строки".encode())[0]
+    with SessionLocal() as db:
+        kept_key = db.get(m.FileOriginal, db.get(m.Document, d).source_file_ids[0]).blob_key
+        assert sweep_orphan_originals(db) == 0  # written just now: left alone for a day
+        for k in (lost_key, kept_key):  # (the files of earlier tests stay young: not looked at)
+            os.utime(storage().path(k), (time.time() - 2 * 86400,) * 2)
+        assert sweep_orphan_originals(db) == 1
+    assert not storage().exists(lost_key) and storage().exists(kept_key)
