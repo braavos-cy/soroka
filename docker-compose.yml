@@ -42,9 +42,11 @@ services:
 
   api:
     <<: *backend
+    networks: [default, connector]
 
   worker:
     <<: *backend
+    networks: [default, reader]
     # priority: live ingest > user edits re-render > bulk backlog
     # nice: the workers only get the CPU the api and the database leave free, so the UI (trash, edits, search)
     # stays quick while hundreds of pages are being processed; idle cores still all go to the workers
@@ -80,12 +82,17 @@ services:
     cpu_shares: 256
     mem_limit: 9g
     restart: unless-stopped
+    networks: [reader]  # only the workers ask it; it reaches nothing (no database, Redis or internet)
 
+  # the part that reads what anybody sends to the bot: it gets its token and reaches the API (and WhatsApp), nothing
+  # else. With the whole .env and the default network it had every password and could open the database and Redis
+  # (whose queued jobs the workers run).
   whatsapp:
     build: ./connectors/whatsapp
-    env_file: .env
     environment:
       CORE_URL: http://api:8000
+      CONNECTOR_TOKEN: ${CONNECTOR_TOKEN:-}
+    networks: [connector]
     volumes: [wa_auth:/app/auth]
     depends_on: [api]
     restart: unless-stopped
@@ -106,6 +113,11 @@ services:
     image: clamav/clamav:stable
     profiles: ["security"]
     restart: unless-stopped
+
+networks:
+  connector: {}  # the WhatsApp connector and the API
+  reader:
+    internal: true  # the handwriting reader and the workers
 
 volumes:
   pgdata:

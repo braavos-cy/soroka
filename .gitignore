@@ -13,3 +13,4 @@ backend/eval/data*/
 backend/eval/results/
 graphify-out
 tmp/
+.failed-commit

@@ -50,7 +50,8 @@ docker compose build api && backend/tests/integration/run.sh
 Production runs from `/opt/soroka` (separate from any dev checkout) and redeploys itself: a systemd timer checks
 GitHub every minute and, when `main` has a new commit, runs `deploy/update.sh` (`git reset` to `origin/main` +
 `docker compose up -d --build`). The old containers keep serving until the new build is done and the unit tests
-(`backend/tests`) have passed in it; a failed build or test is retried.
+(`backend/tests`, run with no network and without `.env`) have passed in it; a commit whose build or tests failed is
+tried again after an hour (`deploy/update.sh --force`: at once), a new commit at once.
 Containers restart automatically (`restart: unless-stopped`, Docker starts on boot).
 
 ```sh
@@ -129,7 +130,12 @@ target, e.g. `backup@nas:/srv/soroka`, with key-based login for root) and each r
 disk or server does not take the backups with it.
 Restore: `docker compose down`; recreate volumes; `rsync -a files-<ts>/ <soroka_files mountpoint>/` (older
 backups: `tar xzf files-*.tgz` into `soroka_files`);
-`docker compose up -d db`; `docker compose exec -T db pg_restore -U soroka -d soroka --clean < db-*.dump`; `docker compose up -d`.
+`docker compose up -d db`; `docker compose exec -T db pg_restore -U soroka -d soroka --clean --if-exists < db-*.dump`
+(without `--if-exists` it exits with an error for every object a fresh database does not have yet, ~160 of them,
+although the data arrives); `docker compose up -d`.
+`.env` is in no backup: keep a copy somewhere safe (a password manager). Without it the secrets have to be made up
+again: the database and Redis passwords, the connector token, SMTP; a restore into a new database then works with
+the new ones.
 Encryption at rest: put the Docker data dir / volumes and backups on LUKS-encrypted disks.
 
 ## Status — phase 1 (vertical slice)
