@@ -88,7 +88,7 @@ function RememberDevice({ value, onChange }: { value: boolean; onChange: (v: boo
   return (
     <label className="inline toggle-row">
       <input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} />
-      <span>{t('remember_device')}<span className="small muted block">{t('remember_device_hint')}</span></span>
+      <span>{t('remember_device')}</span>
     </label>
   )
 }
