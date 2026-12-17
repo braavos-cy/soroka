@@ -40,14 +40,15 @@ router = APIRouter(prefix="/api", tags=["documents"])
 
 # a document's original files (source_file_ids is a jsonb array of file_original ids). Matched by primary key: the
 # former test "source_file_ids contains this file's id" can use no index, so every document was compared with every
-# file (sorting 20 000 documents by size took minutes)
-_doc_file_id = func.jsonb_array_elements_text(m.Document.source_file_ids).table_valued("value").alias("doc_file")
+# file (sorting 20 000 documents by size took minutes). As "id = ANY(the list as an array)": joined to the expanded
+# list, the planner guessed 100 ids per document and read the whole file table for each (1.4 s for 3,000 documents)
+_doc_file_ids = func.array(select(cast(func.jsonb_array_elements_text(m.Document.source_file_ids), Integer))
+                           .correlate(m.Document).scalar_subquery())
 
 
 def _doc_files(*cols):
-    """SELECT cols FROM the document's original files: its id list expanded, each file fetched by its key."""
-    return (select(*cols).select_from(_doc_file_id)
-            .join(m.FileOriginal, m.FileOriginal.id == cast(_doc_file_id.c.value, Integer)).correlate(m.Document))
+    """SELECT cols FROM the document's original files, each fetched by its key."""
+    return select(*cols).where(m.FileOriginal.id == func.any(_doc_file_ids)).correlate(m.Document)
 
 
 # size of a document: its original files as received
