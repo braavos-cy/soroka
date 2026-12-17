@@ -19,6 +19,11 @@ DEFAULTS: dict[str, Any] = {
     # pipeline thresholds (fusion weights live in pipeline config; these are the user-facing ones)
     "accept_doc_threshold": 0.55,
     "accept_reject_threshold": 0.30,
+    # handwriting reader (pipeline/handwriting.py): lines Tesseract read badly are read again in these hours
+    # (Cyprus time, from-to, may span midnight), handwriting first
+    "handwriting_reading": True,
+    "handwriting_from_hour": 1,
+    "handwriting_to_hour": 7,
 }
 
 
@@ -28,6 +33,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "tag_max_length": (1, 300), "trash_days": (1, 3650), "rejected_days": (1, 3650), "rejected_min_days": (0, 3650),
     "rejected_max_mb": (0, 10_000_000), "min_free_disk_mb": (0, 10_000_000), "lockout_attempts": (1, 100),
     "lockout_minutes": (1, 1440), "accept_doc_threshold": (0.0, 1.0), "accept_reject_threshold": (0.0, 1.0),
+    "handwriting_from_hour": (0, 23), "handwriting_to_hour": (0, 24),
 }
 
 

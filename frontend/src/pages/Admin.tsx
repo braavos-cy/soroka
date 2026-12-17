@@ -386,6 +386,7 @@ function System() {
         <span>{t('failed_pages')}</span><span>{s.failed_pages}</span>
         <span>{t('documents')}</span><span>{s.documents}</span>
         <span>{t('pages')}</span><span>{s.pages}</span>
+        {s.handwriting && <><span>{t('handwriting')}</span><span>{t('handwriting_progress').replace('{done}', String(s.handwriting.done)).replace('{pending}', String(s.handwriting.pending)).replace('{hw}', String(s.handwriting.handwritten_pending))}</span></>}
       </div>
       <div className="card"><a href="/api/admin/export" onClick={async (e) => { e.preventDefault(); try { await downloadFile('/api/admin/export', 'soroka-export.zip') } catch (err: any) { toast(errText(t, err.detail)) } }}><button>{t('export_data')}</button></a></div>
     </div>

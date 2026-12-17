@@ -12,6 +12,7 @@ from .. import models as m
 from ..db import contains_pattern, get_db, now
 from ..deps import Principal, admin, admin_reauth, audit, client_ip, require_reauth
 from ..jobs import queue_lengths, redis
+from ..pipeline import handwriting
 from ..security import check_password_policy, hash_password
 from ..storage import storage
 from .auth import revoke_tokens, user_out
@@ -338,7 +339,8 @@ def system(p: Principal = Depends(admin), db: DB = Depends(get_db)):
     failed = db.query(m.Page).filter(m.Page.status == "error").count()
     return {"queues": queue_lengths(), "disk": {"total": du.total, "used": du.used, "free": du.free},
             "rejected_bytes": int(rej), "failed_pages": failed,
-            "documents": db.query(m.Document).count(), "pages": db.query(m.Page).count()}
+            "documents": db.query(m.Document).count(), "pages": db.query(m.Page).count(),
+            "handwriting": handwriting.progress(db)}
 
 
 @router.get("/export")

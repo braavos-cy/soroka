@@ -17,6 +17,7 @@ from .config import settings
 from .formats import MAX_FILE_SIZE
 from .db import SessionLocal, now
 from .ingest import InFile, IngestMeta, IngestRejected, ensure_folder_path, ingest
+from .pipeline import handwriting
 from .pipeline.control import fail_orphaned_pages, requeue_lost_jobs
 from .purge import purge
 from .search import prune_vocabulary
@@ -224,7 +225,7 @@ def _with_db(fn):
 # skips the others for that round (a file vanishing from the import directory stopped the connector check and
 # retention), and one that fails is not tried again before its interval (a failing retention ran every 30 s).
 TASKS = [(_with_db(watch_import_dir), 0), (_with_db(connector_health), 0), (_lost_work, 120), (_hourly, 3600),
-         (_vocabulary, 24 * 3600)]
+         (_vocabulary, 24 * 3600), (_with_db(handwriting.tick), 60)]
 
 
 def main() -> None:

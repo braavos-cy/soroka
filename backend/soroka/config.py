@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     alert_email: str = ""
     pipeline_version: str = "1.1"  # 1.1: OCR-based acceptance, new boundary detectors, orientation fixes
     tesseract_threads: int = 2
+    reader_url: str = "http://reader:8080"  # the handwriting reader (docker-compose.yml: reader)
 
 
 @lru_cache

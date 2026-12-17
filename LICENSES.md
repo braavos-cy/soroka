@@ -27,6 +27,10 @@ linked libraries, on our own server (no redistribution), which those licenses pe
 | PyTorch, torchvision, timm, onnx (build stage only, not in the final image) | model export | BSD-3 / BSD-3 / Apache-2.0 / Apache-2.0 |
 | tessdata_best `rus`, `eng`; tessdata `osd` (model weights) | OCR models | Apache-2.0 |
 | LibreOffice (headless) | office → PDF | ⚠ MPL-2.0 (separate program) |
+| llama.cpp (`llama-server`, image `ghcr.io/ggml-org/llama.cpp:server`) | runs the handwriting reader | MIT |
+| Qwen3-VL-8B-Instruct (GGUF Q4_K_M + mmproj Q8_0 by Qwen, revision f982a07) | handwriting reader (night re-reading of weak lines) | Apache-2.0 |
+| handwriting line classifier `hwline.onnx` (MobileNetV3-small, torchvision ImageNet weights, trained here) | which weak lines are handwritten | BSD-3 (weights) |
+| Training data of that classifier: IAM lines (Teklia/IAM-line), Russian essays (Limerencii/russian-handwriting-ocr) | training only, not shipped | research use / see dataset cards |
 | ClamAV (optional) | malware scan | ⚠ GPL-2.0 (separate container, talked to over a socket) |
 | React, React Router, Vite | web UI | MIT |
 | qrcode (npm) | QR codes in UI | MIT |

@@ -1104,10 +1104,7 @@ def _drop_pdf_lines(pdf: bytes, drop, dpi: int) -> bytes:
 
 def _splice_lines(res: dict, taken: list, page_h: int, dpi: int) -> dict:
     """The page's reading with the lines read again put in place of the old ones: their words moved to page
-    coordinates (in the old line's block, paragraph and line), the old lines' text taken out of the PDF's text layer
-    and the new lines' text layers laid over it where they are."""
-    import pikepdf
-
+    coordinates (in the old line's block, paragraph and line), and the PDF's text layer written anew from the words."""
     b = REREAD_BORDER
     new_words = {key: O.greek_lookalikes([{**wd, "block": key[0], "par": key[1], "line": key[2],
                                            "box": [wd["box"][0] + x0 - b, wd["box"][1] + y0 - b, wd["box"][2], wd["box"][3]]}
@@ -1122,20 +1119,10 @@ def _splice_lines(res: dict, taken: list, page_h: int, dpi: int) -> dict:
                 done.add(key)
             continue
         words.append(wd)
-    boxes = [t[6] for t in taken]  # the old lines' own boxes: their text starts there
-    base = _drop_pdf_lines(res["pdf"], lambda x, y: any(x0 - 3 <= x <= x1 + 3 and y0 - 3 <= y <= y1 + 3
-                                                        for x0, y0, x1, y1 in boxes), dpi)
-    px = dpi / 72
-    with pikepdf.open(io.BytesIO(base)) as pdf:
-        page = pdf.pages[0]
-        for _, x0, y0, x1, y1, r, _box in taken:
-            part_pdf = O.map_pdf_text(r["pdf"], O.greek_lookalike_word) if O.greek_line(r["words"]) else r["pdf"]
-            with pikepdf.open(io.BytesIO(part_pdf)) as part:
-                page.add_overlay(part.pages[0], pikepdf.Rectangle(
-                    (x0 - b) / px, (page_h - y1 - b) / px, (x1 + b) / px, (page_h - y0 + b) / px))
-        out = io.BytesIO()
-        pdf.save(out)
-    return {"words": words, "blocks": res["blocks"], "pdf": out.getvalue(), **O.score_words(words)}
+    # the text layer written anew from the words: Tesseract writes a paragraph as one text object, so taking out the
+    # object a replaced line started took the whole paragraph with it (and a line further down stayed twice)
+    pdf = O.text_layer_from_words(res["pdf"], words, dpi) if res["pdf"] else None
+    return {"words": words, "blocks": res["blocks"], "pdf": pdf, **O.score_words(words)}
 
 
 def _write_page_image(path: str, img: np.ndarray, dpi: int) -> None:

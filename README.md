@@ -89,7 +89,12 @@ noted in the audit log (`malware_scan_skipped`). To scan uploads up to the 100 M
 * First login: `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD` → you must set a new password and enrol TOTP.
 
 Services: `db` (Postgres), `redis`, `api` (FastAPI), `worker` ×4 (RQ: queues high > default > low),
-`scheduler` (retention, import folder, connector alerts), `whatsapp` (connector), `web` (Caddy: TLS + UI).
+`scheduler` (retention, import folder, connector alerts, the night handwriting reading), `reader` (the handwriting
+reader: Qwen3-VL-8B on llama.cpp, image built once by `reader/ensure.sh`), `whatsapp` (connector), `web` (Caddy: TLS + UI).
+
+Handwriting: lines Tesseract read badly are scored by a small line classifier (handwriting first) and read again at
+night (Admin → Settings: the hours, Cyprus time; Admin → System: progress) by the reader, about 25 s a line; what it
+reads replaces the line in the page's text, its PDF text layer and search (`backend/soroka/pipeline/handwriting.py`).
 
 ### WhatsApp connector
 1. Admin → Connectors: when not linked, a QR code appears. On the bot phone: WhatsApp → Linked devices → Link a device.

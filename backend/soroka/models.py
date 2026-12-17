@@ -403,3 +403,38 @@ class SearchWord(Base):
     word: Mapped[str] = mapped_column(String(100), primary_key=True)
     __table_args__ = (Index("ix_search_word_trgm", "word", postgresql_using="gin",
                             postgresql_ops={"word": "gin_trgm_ops"}),)
+
+
+# ---------------------------------------------------------------- handwriting (pipeline/handwriting.py)
+class HwPage(Base):
+    """A page looked through for lines to read with the handwriting reader: which reading of it (words_key), how
+    many lines were found and how many of them are read and put into the page."""
+    __tablename__ = "hw_page"
+    page_id: Mapped[int] = mapped_column(ForeignKey("page.id", ondelete="CASCADE"), primary_key=True)
+    words_key: Mapped[str | None] = mapped_column(String(300))
+    lines: Mapped[int] = mapped_column(Integer, default=0)
+    done: Mapped[int] = mapped_column(Integer, default=0)
+    scanned_at: Mapped[datetime] = ts(default=now)
+    applied_at: Mapped[datetime | None] = ts()
+
+
+class HwLine(Base):
+    """A line Tesseract read badly. line: its (block, par, line) in the page's words; box: its own box, crop: the
+    part of the page image the reader sees (both x0, y0, x1, y1 in pixels of the render); crop_hash: of those
+    pixels, so a page processed again (same image) gets its lines' readings back without reading them again.
+    status: pending | done (text put into the page) | empty (nothing read, or not trusted) | failed."""
+    __tablename__ = "hw_line"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    page_id: Mapped[int] = mapped_column(ForeignKey("page.id", ondelete="CASCADE"), index=True)
+    line: Mapped[list] = mapped_column(JSON)
+    box: Mapped[list] = mapped_column(JSON)
+    crop: Mapped[list] = mapped_column(JSON)
+    crop_hash: Mapped[str] = mapped_column(String(40), index=True)
+    score: Mapped[float] = mapped_column(Float, default=0)
+    old_text: Mapped[str] = mapped_column(Text, default="")
+    text: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(12), default="pending")
+    model: Mapped[str] = mapped_column(String(60), default="")
+    seconds: Mapped[float | None] = mapped_column(Float)
+    read_at: Mapped[datetime | None] = ts()
+    created_at: Mapped[datetime] = ts(default=now)

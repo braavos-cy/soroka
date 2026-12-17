@@ -136,6 +136,56 @@ def map_pdf_text(pdf: bytes, fn) -> bytes:
         return out.getvalue()
 
 
+def _pdf_hex(s: str) -> str:
+    return s.encode("utf-16-be").hex().upper()
+
+
+def _line_pdf_text(font: str, words: list[dict], page_h_pt: float, dpi: int) -> list[str]:
+    """One line's invisible text (render mode 3), as Tesseract writes it: its glyph-less font (every code its Unicode
+    value, every glyph half an em wide), each word stretched (Tz) over its box and set on the box's bottom, a space
+    after each but the last so copied text has its spaces."""
+    px = dpi / 72
+    out = []
+    for i, wd in enumerate(words):
+        x, y, w, h = wd["box"]
+        size = max(1.0, h / px)
+        t = wd["text"] + (" " if i < len(words) - 1 else "")
+        tz = 100 * (w / px) / max(0.01, len(t) * 0.5 * size)
+        out += [f"/{font} {size:.2f} Tf", f"{tz:.2f} Tz",
+                f"1 0 0 1 {x / px:.3f} {page_h_pt - (y + h) / px:.3f} Tm", f"[ <{_pdf_hex(t)}> ] TJ"]
+    return out
+
+
+def text_layer_from_words(pdf: bytes, words: list[dict], dpi: int) -> bytes:
+    """Tesseract's text-layer PDF with its text written anew from `words` (the page's words, with their boxes):
+    after lines were replaced (read again in another language, or by the handwriting reader). Tesseract writes a
+    paragraph as one text object, so a line could not be taken out of it alone (taking out the object a replaced line
+    started took the whole paragraph with it, and a line further down stayed twice). One text object per line. The PDF
+    as it was when it has no glyph-less font to write with (a page Tesseract found no text on)."""
+    import pikepdf
+
+    with pikepdf.open(io.BytesIO(pdf)) as doc:
+        page = doc.pages[0]
+        res = page.obj.get("/Resources")
+        fonts = res.get("/Font") if res is not None else None
+        name = next((str(k)[1:] for k, f in (fonts.items() if fonts is not None else [])
+                     if str(f.get("/BaseFont", "")) == "/GlyphLessFont"), None)
+        if name is None:
+            return pdf
+        h_pt = float(page.mediabox[3])
+        lines: dict = {}
+        for wd in words:
+            lines.setdefault((wd["block"], wd["par"], wd["line"]), []).append(wd)
+        out = []
+        for ws in lines.values():
+            out += ["BT", "3 Tr", *_line_pdf_text(name, ws, h_pt, dpi), "ET"]
+        page.contents_coalesce()
+        page.obj.Contents.write(("\n".join(out) + "\n").encode())
+        buf = io.BytesIO()
+        doc.save(buf)
+        return buf.getvalue()
+
+
 def _greek_mu_in_pdf(pdf: bytes) -> bytes:
     """The micro sign Tesseract's Greek model writes for mu, put right in the PDF's text layer too (see fix_lookalikes):
     in a word that also holds Greek letters."""
