@@ -9,10 +9,13 @@ import makeWASocket, {
 } from 'baileys'
 import pino from 'pino'
 import fs from 'node:fs'
+import { Spool } from './spool.js'
 
 const CORE = process.env.CORE_URL || 'http://api:8000'
 const TOKEN = process.env.CONNECTOR_TOKEN || ''
 const AUTH_DIR = process.env.AUTH_DIR || './auth'
+// received files waiting for the core (spool.js): in the session volume, so they outlive a restart
+const SPOOL = 'spool'
 const PLATFORM = 'whatsapp'
 const log = pino({ level: process.env.LOG_LEVEL || 'info' })
 const blog = pino({ level: 'warn' })
@@ -51,7 +54,7 @@ async function core(method, path, body, isForm = false) {
   if (!isForm && body) headers['content-type'] = 'application/json'
   const r = await fetch(CORE + path, { method, headers, body: isForm ? body : body ? JSON.stringify(body) : undefined })
   const txt = await r.text()
-  if (!r.ok) throw new Error(`${method} ${path} -> ${r.status} ${txt.slice(0, 200)}`)
+  if (!r.ok) throw Object.assign(new Error(`${method} ${path} -> ${r.status} ${txt.slice(0, 200)}`), { status: r.status })
   return txt ? JSON.parse(txt) : null
 }
 
@@ -268,22 +271,37 @@ async function ingestMedia({ fakeMsg, inner, chatId, chatName, origMsg, forced, 
     // the media is the quoted message; the mentioning reply is context
     meta.extra = { trigger: { by: senderOf(origMsg, chatId), text: textOf(unwrap(origMsg.message)) } }
   }
+  const after = reg && (reg.ctx_after ?? 5) > 0 ? { n: reg.ctx_after ?? 5, minutes: reg.ctx_minutes ?? 10 } : null
+  const entry = { meta, filename, mimetype: body.mimetype || 'application/octet-stream', after, received: Date.now() }
+  let name
+  try { name = spool.add(entry, buf) } catch (e) {
+    // the volume is full or not writable: sent once from memory, as before the spool
+    log.error({ err: e.message }, 'could not spool the file: sent without a retry')
+    return spool.send(entry, buf).then((res) => afterIngest(entry, res), (e2) => log.error({ err: e2.message }, 'ingest failed'))
+  }
+  await spool.deliver(name) // the first try right away; the spool's pump tries again if it failed
+}
+
+function sendToCore(entry, buf) {
   const fd = new FormData()
-  fd.append('meta', JSON.stringify(meta))
-  fd.append('files', new Blob([buf], { type: body.mimetype || 'application/octet-stream' }), filename)
-  try {
-    const res = await core('POST', '/api/ingest', fd, true)
-    log.info({ chat: chatName, file: filename, docs: res.document_ids, dup: res.duplicates?.length, forced: forceReason }, 'ingested')
-    if (reg && (reg.ctx_after ?? 5) > 0) {
-      const list = pendingAfter.get(chatId) || []
-      list.push({ eventId: res.ingest_event_id, deadline: Date.now() + (reg.ctx_minutes ?? 10) * 60000, remaining: reg.ctx_after ?? 5 })
-      pendingAfter.set(chatId, list)
-    }
-  } catch (e) {
-    if (String(e.message).includes('409')) log.info({ chat: chatName, reason: e.message }, 'ingest skipped by core')
-    else log.error({ err: e.message }, 'ingest failed')
+  fd.append('meta', JSON.stringify(entry.meta))
+  fd.append('files', new Blob([buf], { type: entry.mimetype }), entry.filename)
+  return core('POST', '/api/ingest', fd, true)
+}
+
+// the core took the file: the chat's next messages are added to its context for a while
+function afterIngest(entry, res) {
+  const { meta, filename, after } = entry
+  log.info({ chat: meta.chat_name, file: filename, docs: res.document_ids, dup: res.duplicates?.length, forced: meta.force_reason }, 'ingested')
+  const deadline = entry.received + (after?.minutes ?? 0) * 60000
+  if (after && deadline > Date.now()) {
+    const list = pendingAfter.get(meta.chat_id) || []
+    list.push({ eventId: res.ingest_event_id, deadline, remaining: after.n })
+    pendingAfter.set(meta.chat_id, list)
   }
 }
+
+const spool = new Spool(`${AUTH_DIR}/${SPOOL}`, { send: sendToCore, done: afterIngest, log })
 
 const groupNames = new Map()
 async function chatNameOf(chatId) {
@@ -394,7 +412,8 @@ async function relink(reason, unlinkOnPhone = true) {
     try { s?.end(undefined) } catch (e) { log.debug({ err: e.message }, 'closing the socket failed') }
     // AUTH_DIR is a volume mount point: the directory itself cannot be removed (EBUSY), only its contents
     try {
-      for (const f of fs.readdirSync(AUTH_DIR)) fs.rmSync(`${AUTH_DIR}/${f}`, { recursive: true, force: true })
+      // ... but files received from the old account and not yet sent: the core decides about them
+      for (const f of fs.readdirSync(AUTH_DIR)) if (f !== SPOOL) fs.rmSync(`${AUTH_DIR}/${f}`, { recursive: true, force: true })
     } catch (e) { if (e.code !== 'ENOENT') log.error({ err: e.message }, 'could not clear the session') }
     groupNames.clear(); textBuffer.clear(); pendingAfter.clear()
     lastGroupFetch = 0 // the next account's groups are reported as soon as it connects
@@ -473,6 +492,9 @@ async function start() {
 }
 
 if (!TOKEN) { log.error('CONNECTOR_TOKEN missing'); process.exit(1) }
+spool.cleanup()
+if (spool.pending().length) log.info({ files: spool.pending().length }, 'files received before the restart: sending them')
+setInterval(() => spool.pump(), 2000) // also sends what is left from before a restart
 await refreshConfig()
 setInterval(refreshConfig, 5000) // also carries admin commands (unlink, leave), so keep it short
 setInterval(reportStatus, 20000)
