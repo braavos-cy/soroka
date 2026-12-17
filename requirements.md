@@ -36,6 +36,7 @@ The UI and all connectors use the same documented API (API-first).
 ### 2.3 Authentication & security
 - Login with email + password (Argon2id hashing).
 - 2FA ON and mandatory by default: TOTP apps and WebAuthn/passkeys. One-time recovery codes. Admin can change the policy, but the default is enforced.
+- The 2FA code is asked at sign-in only when it looks unusual: a browser the code was never entered in (or another account's), a different browser or system, a network (IPv4 /24, IPv6 /48) the code was never entered from, too long since the code was last entered there (30 days, a setting), a first sign-in, or recent wrong codes or passwords. Users see and forget their trusted browsers on the account page; a password change or new 2FA set-up forgets the others. Admin can turn it off (the code every time).
 - Rate limiting and lockout on failed attempts; session list with remote revoke; re-auth for sensitive actions (2FA changes, permanent deletion, exports).
 - Scoped, revocable API tokens for the browser extension (per device).
 - Audit log of logins, deletions, settings and admin actions.

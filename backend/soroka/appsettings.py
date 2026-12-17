@@ -14,6 +14,9 @@ DEFAULTS: dict[str, Any] = {
     "min_free_disk_mb": 5120,
     "lockout_attempts": 5,
     "lockout_minutes": 15,
+    # the 2FA code is asked only when a sign-in looks unusual (soroka/devices.py): off asks it every time
+    "remember_devices": True,
+    "trusted_device_days": 30,  # ... and again in a trusted browser once this long has passed since it was entered
     "tag_max_length": 40,  # whole tag name incl. spaces and "parent/child" path
     "chat_reactions": True,  # bots react to messages: saved / rejected (per-chat switch: registered_chat.reactions)
     # pipeline thresholds (fusion weights live in pipeline config; these are the user-facing ones)
@@ -33,7 +36,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "tag_max_length": (1, 300), "trash_days": (1, 3650), "rejected_days": (1, 3650), "rejected_min_days": (0, 3650),
     "rejected_max_mb": (0, 10_000_000), "min_free_disk_mb": (0, 10_000_000), "lockout_attempts": (1, 100),
     "lockout_minutes": (1, 1440), "accept_doc_threshold": (0.0, 1.0), "accept_reject_threshold": (0.0, 1.0),
-    "handwriting_from_hour": (0, 23), "handwriting_to_hour": (0, 24),
+    "handwriting_from_hour": (0, 23), "handwriting_to_hour": (0, 24), "trusted_device_days": (1, 365),
 }
 
 

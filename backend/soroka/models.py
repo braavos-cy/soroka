@@ -38,6 +38,8 @@ class User(Base):
     include_subfolders: Mapped[bool] = mapped_column(Boolean, default=False)  # folder view also lists subfolders
     created_at: Mapped[datetime] = ts(default=now)
     last_login_at: Mapped[datetime | None] = ts()
+    # networks (IPv4 /24, IPv6 /48) the 2FA code was entered from, with when last seen there (soroka/devices.py)
+    login_networks: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class Session(Base):
@@ -52,6 +54,22 @@ class Session(Base):
     mfa_ok: Mapped[bool] = mapped_column(Boolean, default=False)
     reauth_at: Mapped[datetime | None] = ts()
     user: Mapped[User] = relationship()
+
+
+class TrustedDevice(Base):
+    """A browser where this user entered the 2FA code: signing in there again skips the code while nothing about
+    the sign-in looks unusual (soroka/devices.py). The browser holds a random id in a cookie; only its hash is here."""
+    __tablename__ = "trusted_device"
+    __table_args__ = (UniqueConstraint("user_id", "device_hash"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("user.id", ondelete="CASCADE"), index=True)
+    device_hash: Mapped[str] = mapped_column(String(64))
+    family: Mapped[str] = mapped_column(String(60), default="")  # browser and system, e.g. "Firefox · Windows"
+    user_agent: Mapped[str] = mapped_column(String(400), default="")
+    ip: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = ts(default=now)
+    verified_at: Mapped[datetime] = ts(default=now)  # the code was last entered here
+    last_login_at: Mapped[datetime] = ts(default=now)
 
 
 class ApiToken(Base):

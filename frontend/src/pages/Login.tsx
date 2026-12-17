@@ -13,6 +13,7 @@ export default function Login({ step, onDone }: { step: string; onDone: () => vo
   const [pw, setPw] = useState('')
   const [code, setCode] = useState('')
   const [useRecovery, setUseRecovery] = useState(false)
+  const [remember, setRemember] = useState(true)
   const [err, setErr] = useState('')
   const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null)
   const [codes, setCodes] = useState<string[] | null>(null)
@@ -31,10 +32,10 @@ export default function Login({ step, onDone }: { step: string; onDone: () => vo
     if (r.next === 'done') onDone(); else setCur(r.next)
   }) }
   const doVerify = (e: React.FormEvent) => { e.preventDefault(); run(async () => {
-    await api('/api/auth/totp/verify', { body: useRecovery ? { recovery_code: code } : { code } }); onDone()
+    await api('/api/auth/totp/verify', { body: useRecovery ? { recovery_code: code } : { code, remember } }); onDone()
   }) }
   const doEnable = (e: React.FormEvent) => { e.preventDefault(); run(async () => {
-    const r = await api('/api/auth/totp/enable', { body: { code } }); setCodes(r.recovery_codes)
+    const r = await api('/api/auth/totp/enable', { body: { code, remember } }); setCodes(r.recovery_codes)
   }) }
 
   return (
@@ -56,6 +57,7 @@ export default function Login({ step, onDone }: { step: string; onDone: () => vo
           <form onSubmit={doVerify} className="col">
             <label>{useRecovery ? t('recovery_code') : t('totp_code')}</label>
             <TextInput value={code} onChange={(e) => setCode(e.target.value)} autoFocus inputMode={useRecovery ? 'text' : 'numeric'} autoComplete="one-time-code" />
+            {!useRecovery && <RememberDevice value={remember} onChange={setRemember} />}
             {err && <div className="err">{err}</div>}
             <button className="primary" disabled={busy}>{t('verify')}</button>
             <button type="button" className="link" onClick={() => { setUseRecovery(!useRecovery); setCode('') }}>{useRecovery ? t('totp_code') : t('use_recovery')}</button>
@@ -69,6 +71,7 @@ export default function Login({ step, onDone }: { step: string; onDone: () => vo
             {setup && <div className="small muted">{t('secret_key')}: <code>{setup.secret}</code></div>}
             <label>{t('totp_code')}</label>
             <TextInput value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" />
+            <RememberDevice value={remember} onChange={setRemember} />
             {err && <div className="err">{err}</div>}
             <button className="primary" disabled={busy || !setup}>{t('verify')}</button>
           </form>
@@ -76,6 +79,17 @@ export default function Login({ step, onDone }: { step: string; onDone: () => vo
         {codes && <RecoveryCodes codes={codes} onDone={onDone} />}
       </div>
     </div>
+  )
+}
+
+/** Trust this browser: the 2FA code is asked here again only when a sign-in looks unusual (backend devices.py). */
+function RememberDevice({ value, onChange }: { value: boolean; onChange: (v: boolean) => void }) {
+  const { t } = useT()
+  return (
+    <label className="inline toggle-row">
+      <input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} />
+      <span>{t('remember_device')}<span className="small muted block">{t('remember_device_hint')}</span></span>
+    </label>
   )
 }
 

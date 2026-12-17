@@ -51,5 +51,9 @@ class LoginThrottle:
         if self.r.incr(account) == 1:
             self.r.expire(account, ACCOUNT_WINDOW)
 
+    def recent_failures(self, email: str) -> int:
+        """Wrong passwords for this e-mail from all addresses within the last ACCOUNT_WINDOW."""
+        return int(self.r.get(_keys(email, "")[1]) or 0)
+
     def succeeded(self, email: str, ip: str) -> None:
         self.r.delete(_keys(email, ip)[0])

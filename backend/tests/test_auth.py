@@ -67,42 +67,70 @@ class FakeRedis:
 
 
 class FakeQuery:
-    def __init__(self, rows):
-        self.rows, self.email = rows, None
+    """Filters of the form column == / != / IS value (m.User.email == "<e-mail>", m.TrustedDevice.user_id == 1)."""
 
-    def filter(self, expr):  # login looks a user up by e-mail: m.User.email == "<e-mail>"
-        self.email = expr.right.value
+    def __init__(self, db, rows):
+        self.db, self.rows = db, rows
+
+    def filter(self, *exprs):
+        for e in exprs:
+            key, val, op = e.left.key, getattr(e.right, "value", None), e.operator  # no value: IS NULL
+            self.rows = [r for r in self.rows if op(getattr(r, key), val)]
         return self
 
+    def update(self, values, synchronize_session=None):
+        for r in self.rows:
+            for k, v in values.items():
+                setattr(r, k, v)
+        return len(self.rows)
+
+    def order_by(self, *_):
+        return self
+
+    def all(self):
+        return list(self.rows)
+
     def one_or_none(self):
-        return next((u for u in self.rows if u.email == self.email), None)
+        assert len(self.rows) <= 1
+        return self.rows[0] if self.rows else None
+
+    def delete(self, synchronize_session=None):
+        self.db.added = [o for o in self.db.added if o not in self.rows]
+        return len(self.rows)
 
 
 class FakeDB:
-    def __init__(self, users=()):
-        self.users, self.added = list(users), []
+    def __init__(self, users=(), settings=None):
+        self.users, self.added, self.settings = list(users), [], settings or {}
 
     def add(self, obj):
+        if isinstance(obj, m.Session) and obj.user is None:  # the relationship SQLAlchemy would load
+            obj.user = next(u for u in self.users if u.id == obj.user_id)
         self.added.append(obj)
 
     def commit(self):
         pass
 
     def get(self, model, key):
-        if model is m.Session:
-            return next((o for o in self.added if isinstance(o, m.Session) and o.id == key), None)
-        return None  # settings: the defaults (2FA required, lockout after 5 attempts for 15 minutes)
+        if model is m.Setting:  # unset: the defaults (2FA required, lockout after 5 attempts for 15 minutes)
+            return m.Setting(key=key, value=self.settings[key]) if key in self.settings else None
+        return next((o for o in self.added if isinstance(o, model) and o.id == key), None)
 
     def query(self, model):
-        assert model is m.User
-        return FakeQuery(self.users)
+        return FakeQuery(self, self.users if model is m.User else [o for o in self.added if isinstance(o, model)])
 
     def audits(self, action):
         return [o for o in self.added if isinstance(o, m.AuditLog) and o.action == action]
 
 
-def _request(ip="1.2.3.4", method="POST", headers=None):
-    hs = [(b"user-agent", b"pytest")] + [(k.encode(), v.encode()) for k, v in (headers or {}).items()]
+FIREFOX = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0"
+
+
+def _request(ip="1.2.3.4", method="POST", headers=None, ua=FIREFOX, device=None):
+    headers = dict(headers or {})
+    if device:
+        headers["cookie"] = f"soroka_device={device}"
+    hs = [(b"user-agent", ua.encode())] + [(k.encode(), v.encode()) for k, v in headers.items()]
     return Request({"type": "http", "method": method, "path": "/api/x", "headers": hs, "client": (ip, 1),
                     "query_string": b""})
 
@@ -110,7 +138,7 @@ def _request(ip="1.2.3.4", method="POST", headers=None):
 def _user(email="anna@example.com", totp=False):
     u = m.User(id=1, email=email, password_hash=hash_password(PASSWORD), role="user", is_active=True,
                totp_enabled=False, totp_secret=None, recovery_codes=[], failed_logins=0, locked_until=None,
-               must_change_password=False)
+               must_change_password=False, login_networks={})
     if totp:
         u.totp_secret, u.totp_enabled = pyotp.random_base32(), True
     return u
@@ -205,7 +233,8 @@ def _session(u, mfa_ok=False, reauth_at=None):
 
 
 def _verify(db, s, code):
-    return auth.totp_verify(auth.CodeIn(code=code), _request(headers={"x-requested-with": "soroka"}), s, db)
+    return auth.totp_verify(auth.CodeIn(code=code), _request(headers={"x-requested-with": "soroka"}), Response(), s,
+                            db)
 
 
 def test_totp_code_works_once(r):
@@ -228,7 +257,7 @@ def test_wrong_totp_codes_lock_the_account(r):
 def test_totp_verify_needs_the_csrf_header(r):
     u = _user(totp=True)
     with pytest.raises(HTTPException) as e:
-        auth.totp_verify(auth.CodeIn(code="1"), _request(), _session(u), FakeDB([u]))
+        auth.totp_verify(auth.CodeIn(code="1"), _request(), Response(), _session(u), FakeDB([u]))
     assert e.value.detail == "csrf"
 
 
@@ -266,3 +295,126 @@ def test_token_scopes():
 
 def test_logout_needs_the_csrf_header():
     assert _status(auth.logout, _request(), Response(), FakeDB()) == (403, "csrf")
+
+
+# ---------------------------------------------------------------- trusted devices: the code only when unusual
+CHROME_ANDROID = ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 "
+                  "Mobile Safari/537.36")
+
+
+def _signin(db, ip="1.2.3.4", ua=FIREFOX, device=None, password=PASSWORD):
+    out = auth.login(auth.LoginIn(email="anna@example.com", password=password), _request(ip, ua=ua, device=device),
+                     Response(), db)
+    return out["next"], [o for o in db.added if isinstance(o, m.Session)][-1]
+
+
+def _enter_code(r, db, s, ip="1.2.3.4", ua=FIREFOX, device=None, remember=True, recovery=None):
+    for k in [k for k in r.data if k.startswith("totp:used:")]:  # the same code again in a later sign-in
+        del r.data[k]
+    body = auth.CodeIn(recovery_code=recovery, remember=remember) if recovery else \
+        auth.CodeIn(code=pyotp.TOTP(s.user.totp_secret).now(), remember=remember)
+    resp = Response()
+    auth.totp_verify(body, _request(ip, headers={"x-requested-with": "soroka"}, ua=ua, device=device), resp, s, db)
+    cookie = next((c for c in resp.headers.getlist("set-cookie") if c.startswith("soroka_device=")), None)
+    return cookie.split(";")[0].split("=", 1)[1] if cookie else device
+
+
+def _trusted(r, db):
+    """Anna signs in for the first time and enters the code: this Firefox at 1.2.3.4 is trusted."""
+    step, s = _signin(db)
+    assert step == "totp"
+    assert db.audits("login_code_asked")[-1].details["reasons"] == ["never_signed_in", "new_device", "new_network"]
+    return _enter_code(r, db, s)
+
+
+def test_trusted_browser_skips_the_code(r):
+    u = _user(totp=True)
+    db = FakeDB([u])
+    dev = _trusted(r, db)
+    assert dev and len(db.query(m.TrustedDevice).all()) == 1
+    step, s = _signin(db, ip="1.2.3.77", device=dev)  # same browser, same network
+    assert step == "done" and s.mfa_ok
+    assert s.reauth_at is None  # sensitive actions still ask the code
+    assert db.audits("login")[-1].details == {"trusted_device": True}
+
+
+def _reasons(db):
+    return db.audits("login_code_asked")[-1].details["reasons"]
+
+
+def test_unusual_sign_ins_ask_the_code(r):
+    u = _user(totp=True)
+    db = FakeDB([u])
+    dev = _trusted(r, db)
+    assert _signin(db)[0] == "totp" and _reasons(db) == ["new_device"]  # no cookie: another browser or device
+    assert _signin(db, device="forged")[0] == "totp" and _reasons(db) == ["new_device"]
+    assert _signin(db, ip="5.6.7.8", device=dev)[0] == "totp" and _reasons(db) == ["new_network"]
+    assert _signin(db, ua=CHROME_ANDROID, device=dev)[0] == "totp" and _reasons(db) == ["browser_changed"]
+    d = db.query(m.TrustedDevice).one_or_none()
+    d.verified_at -= timedelta(days=31)
+    assert _signin(db, device=dev)[0] == "totp" and _reasons(db) == ["trust_expired"]
+    d.verified_at += timedelta(days=31)
+    u.failed_logins = 1  # a wrong code since the last sign-in
+    assert _signin(db, device=dev)[0] == "totp" and _reasons(db) == ["wrong_codes"]
+    u.failed_logins = 0
+    for _ in range(3):  # someone is guessing the password
+        _status(_signin, db, "9.9.9.9", FIREFOX, None, "wrong")
+    assert _signin(db, device=dev)[0] == "totp" and _reasons(db) == ["wrong_passwords"]
+
+
+def test_new_network_is_learned_once_the_code_is_entered(r):
+    db = FakeDB([_user(totp=True)])
+    dev = _trusted(r, db)
+    step, s = _signin(db, ip="2001:db8:1:2::5", device=dev)
+    assert step == "totp"
+    _enter_code(r, db, s, ip="2001:db8:1:2::5", device=dev)
+    assert _signin(db, ip="2001:db8:1:ffff::9", device=dev)[0] == "done"  # IPv6: the same /48
+    assert _signin(db, device=dev)[0] == "done"  # and the first network is still known
+
+
+def test_not_remembered_on_request_or_with_a_recovery_code(r):
+    u = _user(totp=True)
+    db = FakeDB([u])
+    _, s = _signin(db)
+    assert _enter_code(r, db, s, remember=False) is None
+    codes, hashes = auth.new_recovery_codes()
+    u.recovery_codes = hashes
+    _, s = _signin(db)
+    assert _enter_code(r, db, s, recovery=codes[0]) is None
+    assert db.query(m.TrustedDevice).all() == []
+
+
+def test_setting_off_asks_the_code_every_time(r):
+    db = FakeDB([_user(totp=True)])
+    dev = _trusted(r, db)
+    db.settings["remember_devices"] = False
+    assert _signin(db, device=dev)[0] == "totp" and _reasons(db) == ["policy"]
+
+
+def test_password_change_forgets_the_other_browsers(r):
+    u = _user(totp=True)
+    db = FakeDB([u])
+    here = _trusted(r, db)
+    _, s = _signin(db, ip="5.6.7.8", ua=CHROME_ANDROID)
+    there = _enter_code(r, db, s, ip="5.6.7.8", ua=CHROME_ANDROID)
+    assert _signin(db, ip="5.6.7.8", ua=CHROME_ANDROID, device=there)[0] == "done"
+    _, s = _signin(db, device=here)
+    auth.change_password(auth.PasswordIn(current_password=PASSWORD, new_password="N3w-Long&Strong-pass"),
+                         _request(device=here), deps.Principal(user=u, session=s), db)
+    assert [d.device_hash for d in db.query(m.TrustedDevice).all()] == [auth.sha256(here)]
+    assert _signin(db, ip="5.6.7.8", ua=CHROME_ANDROID, device=there, password="N3w-Long&Strong-pass")[0] == "totp"
+    assert _signin(db, device=here, password="N3w-Long&Strong-pass")[0] == "done"
+
+
+def test_device_family_and_network():
+    from soroka.devices import family, network
+    assert family(FIREFOX) == "Firefox · Windows"
+    assert family(CHROME_ANDROID) == "Chrome · Android"
+    assert family("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0") == \
+        "Edge · Windows"
+    assert family("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605 Version/18 Safari/604") == \
+        "Safari · iOS"
+    assert family("") == "other · other"
+    assert network("1.2.3.4") == network("1.2.3.200") == "1.2.3.0/24"
+    assert network("::ffff:1.2.3.4") == "1.2.3.0/24"
+    assert network("2001:db8:1:2::5") == "2001:db8:1::/48"

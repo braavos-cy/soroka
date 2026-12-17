@@ -14,12 +14,17 @@ export default function AccountPage() {
   const { user, toast, updateUser } = useStore()
   const dlg = useDialog()
   const [sessions, setSessions] = useState<any[]>([])
+  const [devices, setDevices] = useState<any[]>([])
   const [tokens, setTokens] = useState<any[]>([])
   const [newToken, setNewToken] = useState<string | null>(null)
   const [codes, setCodes] = useState<string[] | null>(null)
   const [setup, setSetup] = useState<any>(null)
   const [code, setCode] = useState('')
-  const load = () => { api('/api/auth/sessions').then(setSessions).catch((e) => toast(e.detail)); api('/api/auth/tokens').then(setTokens).catch((e) => toast(e.detail)) }
+  const load = () => {
+    api('/api/auth/sessions').then(setSessions).catch((e) => toast(e.detail))
+    api('/api/auth/devices').then(setDevices).catch((e) => toast(e.detail))
+    api('/api/auth/tokens').then(setTokens).catch((e) => toast(e.detail))
+  }
   const revoke = async (url: string) => { try { await api(url, { method: 'DELETE' }); load() } catch (e: any) { toast(e.detail) } }
   useEffect(() => { load() }, [])
   const createToken = async () => {
@@ -31,7 +36,7 @@ export default function AccountPage() {
     } catch (e: any) { toast(e.detail) }
   }
   const startSetup = async () => { try { setSetup(await api('/api/auth/totp/setup', { method: 'POST' })) } catch (e: any) { toast(e.detail) } }
-  const finishSetup = async () => { try { const r = await api('/api/auth/totp/enable', { body: { code } }); setSetup(null); setCode(''); setCodes(r.recovery_codes) } catch (e: any) { toast(e.detail) } }
+  const finishSetup = async () => { try { const r = await api('/api/auth/totp/enable', { body: { code } }); setSetup(null); setCode(''); setCodes(r.recovery_codes); load() } catch (e: any) { toast(e.detail) } }
   // sessions card spans both rows; keep it at least as tall as the first row (language / 2FA)
   const row1 = useRef<HTMLDivElement>(null)
   const [row1H, setRow1H] = useState(0)
@@ -93,6 +98,18 @@ export default function AccountPage() {
                   <td>{s.current ? <span className="chip">{t('current')}</span> : <button className="link" onClick={() => revoke(`/api/auth/sessions/${s.id}`)}>{t('revoke')}</button>}</td></tr>
               ))}
             </tbody></table>
+            {user.totp_enabled && <>
+            <div className="row" style={{ marginTop: 16 }}><h3 style={{ margin: 0 }}>{t('trusted_devices')}</h3><span className="spacer" />
+              {devices.length > 0 && <button className="link" onClick={() => revoke('/api/auth/devices')}>{t('forget_all')}</button>}</div>
+            <div className="small muted">{devices.length ? t('trusted_devices_hint') : t('no_trusted_devices')}</div>
+            <table className="list"><tbody>
+              {devices.map((d) => (
+                <tr key={d.id}><td className="small" title={d.user_agent}>{d.family}{d.current && <> <span className="chip">{t('current')}</span></>}
+                  <div className="muted">{d.ip} · {fmtDate(d.last_login_at, true)} · {t('trusted_until')} {fmtDate(d.trusted_until)}</div></td>
+                  <td><button className="link" onClick={() => revoke(`/api/auth/devices/${d.id}`)}>{t('forget')}</button></td></tr>
+              ))}
+            </tbody></table>
+            </>}
           </div>
       </div>
       {setup && (

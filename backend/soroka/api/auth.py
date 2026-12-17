@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session as DB
 
-from .. import appsettings
+from .. import appsettings, devices
 from .. import models as m
 from ..config import settings
 from ..db import get_db, now
@@ -94,28 +94,48 @@ def login(body: LoginIn, request: Request, response: Response, db: DB = Depends(
     s = db.get(m.Session, sha256(token))
     step = "done"
     if u.totp_enabled:
-        step = "totp"
+        # the code is asked only when something about this sign-in looks unusual (soroka/devices.py)
+        ua, device = request.headers.get("user-agent", ""), request.cookies.get(devices.DEVICE_COOKIE)
+        reasons = devices.login_risks(db, u, device, ip, ua, throttle.recent_failures(email))
+        if reasons:
+            step = "totp"
+            audit(db, Principal(user=u), "login_code_asked", u.email, ip, reasons=reasons)
+            db.commit()
+        else:
+            s.mfa_ok = True  # not reauth_at: sensitive actions still ask the code
+            devices.trusted_login(db, u, device, ip, ua)
     elif appsettings.get(db, "require_2fa"):
         step = "totp_setup"
     if step == "done":
-        _finish_login(db, s, ip)
+        _finish_login(db, s, ip, trusted_device=u.totp_enabled)
     return {"next": step}
 
 
-def _finish_login(db: DB, s: m.Session, ip: str) -> None:
+def _finish_login(db: DB, s: m.Session, ip: str, **details) -> None:
     s.user.last_login_at = now()
     s.user.failed_logins = 0
-    audit(db, Principal(user=s.user), "login", s.user.email, ip)
+    audit(db, Principal(user=s.user), "login", s.user.email, ip, **{k: v for k, v in details.items() if v})
     db.commit()
+
+
+def _remember_device(db: DB, u: m.User, request: Request, response: Response) -> str:
+    """The code was entered in this browser: skip it at the next sign-ins here (soroka/devices.py). Caller commits."""
+    tok = devices.remember(db, u, request.cookies.get(devices.DEVICE_COOKIE), client_ip(request),
+                           request.headers.get("user-agent", ""))
+    response.set_cookie(devices.DEVICE_COOKIE, tok, httponly=True, secure=settings().cookie_secure,
+                        samesite="strict", max_age=devices.DEVICE_COOKIE_DAYS * 86400, path=devices.DEVICE_COOKIE_PATH)
+    return tok
 
 
 class CodeIn(BaseModel):
     code: str = ""
     recovery_code: str = ""
+    remember: bool = True  # trust this browser: the code is asked here again only when a sign-in looks unusual
 
 
 @router.post("/totp/verify")
-def totp_verify(body: CodeIn, request: Request, s: m.Session = Depends(session_partial), db: DB = Depends(get_db)):
+def totp_verify(body: CodeIn, request: Request, response: Response, s: m.Session = Depends(session_partial),
+                db: DB = Depends(get_db)):
     _check_csrf(request)
     ip_limit(redis(), client_ip(request))
     u = s.user
@@ -130,7 +150,10 @@ def totp_verify(body: CodeIn, request: Request, s: m.Session = Depends(session_p
     s.mfa_ok = True
     s.reauth_at = now()
     if body.recovery_code:
+        # a recovery code is mostly a lost phone: not a reason to trust this browser
         audit(db, Principal(user=u), "recovery_code_used", u.email, client_ip(request))
+    elif body.remember:
+        _remember_device(db, u, request, response)
     _finish_login(db, s, client_ip(request))
     return {"ok": True}
 
@@ -148,7 +171,8 @@ def totp_setup(request: Request, s: m.Session = Depends(session_partial), db: DB
 
 
 @router.post("/totp/enable")
-def totp_enable(body: CodeIn, request: Request, s: m.Session = Depends(session_partial), db: DB = Depends(get_db)):
+def totp_enable(body: CodeIn, request: Request, response: Response, s: m.Session = Depends(session_partial),
+                db: DB = Depends(get_db)):
     _check_csrf(request)
     u = s.user
     if u.totp_enabled and not _recent_reauth(s):
@@ -156,9 +180,13 @@ def totp_enable(body: CodeIn, request: Request, s: m.Session = Depends(session_p
     if not _totp_ok(u, body.code):
         raise HTTPException(400, "invalid_code")
     codes, hashes = new_recovery_codes()
+    if u.totp_enabled:  # set up again (a new phone): browsers trusted with the old one are not trusted any more
+        devices.forget(db, u, request.cookies.get(devices.DEVICE_COOKIE), client_ip(request))
     u.totp_enabled = True
     u.recovery_codes = hashes
     first_login = not s.mfa_ok
+    if first_login and body.remember:
+        _remember_device(db, u, request, response)
     s.mfa_ok = True
     s.reauth_at = now()
     audit(db, Principal(user=u), "totp_enabled", u.email, client_ip(request))
@@ -177,6 +205,7 @@ def totp_disable(request: Request, p: Principal = Depends(ui_user), db: DB = Dep
     p.user.totp_enabled = False
     p.user.totp_secret = None
     p.user.recovery_codes = []
+    devices.forget(db, p.user)  # set up again later, it starts from no trusted browsers
     audit(db, p, "totp_disabled", p.user.email, client_ip(request))
     db.commit()
     return {"ok": True}
@@ -273,6 +302,8 @@ def change_password(body: PasswordIn, request: Request, p: Principal = Depends(c
     # revoke all other sessions, and the API tokens: a session taken over before the change could have made one
     db.query(m.Session).filter(m.Session.user_id == p.user.id, m.Session.id != p.session.id).delete()
     revoke_tokens(db, p.user.id)
+    # ... and the trusted browsers but this one: with the old password known, they skipped the code
+    devices.forget(db, p.user, request.cookies.get(devices.DEVICE_COOKIE), client_ip(request))
     audit(db, p, "password_changed", p.user.email, client_ip(request))
     db.commit()
     return {"ok": True}
@@ -319,6 +350,39 @@ def revoke_session(sid: str, request: Request, p: Principal = Depends(ui_user), 
     audit(db, p, "session_revoked", sid, client_ip(request))
     db.commit()
     return {"revoked": n}
+
+
+# ---------------------------------------------------------------- trusted devices
+@router.get("/devices")
+def trusted_devices(request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
+    """Browsers that skip the 2FA code at sign-in (soroka/devices.py)."""
+    tok = request.cookies.get(devices.DEVICE_COOKIE)
+    mine = sha256(tok) if tok else None
+    rows = db.query(m.TrustedDevice).filter(m.TrustedDevice.user_id == p.user.id) \
+        .order_by(m.TrustedDevice.last_login_at.desc()).all()
+    days = appsettings.get(db, "trusted_device_days")
+    return [{"id": d.id, "family": d.family, "user_agent": d.user_agent, "ip": d.ip, "created_at": d.created_at,
+             "last_login_at": d.last_login_at, "trusted_until": d.verified_at + timedelta(days=days),
+             "current": d.device_hash == mine} for d in rows]
+
+
+@router.delete("/devices/{did}")
+def forget_device(did: int, request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
+    d = db.get(m.TrustedDevice, did)
+    if d is None or d.user_id != p.user.id:
+        raise HTTPException(404)
+    db.delete(d)
+    audit(db, p, "trusted_device_forgotten", d.family, client_ip(request))
+    db.commit()
+    return {"ok": True}
+
+
+@router.delete("/devices")
+def forget_devices(request: Request, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
+    n = devices.forget(db, p.user)
+    audit(db, p, "trusted_devices_forgotten", str(n), client_ip(request))
+    db.commit()
+    return {"forgotten": n}
 
 
 # ---------------------------------------------------------------- API tokens

@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import Text, cast, func, or_
 from sqlalchemy.orm import Session as DB
 
-from .. import appsettings
+from .. import appsettings, devices
 from .. import models as m
 from ..db import contains_pattern, get_db, now
 from ..deps import Principal, admin, admin_reauth, audit, client_ip, require_reauth
@@ -85,9 +85,11 @@ def update_user(uid: int, body: UserPatch, request: Request, p: Principal = Depe
         u.is_active = changes["is_active"] = body.is_active
         if not body.is_active:
             db.query(m.Session).filter_by(user_id=u.id).delete()
+            devices.forget(db, u)
     if body.reset_2fa:
         u.totp_enabled, u.totp_secret, u.recovery_codes = False, None, []
         db.query(m.Session).filter_by(user_id=u.id).delete()
+        devices.forget(db, u)  # browsers trusted with the lost phone's codes
         # a 2FA reset is mostly a lost or stolen phone: an API token made from that account (a full one skips 2FA)
         # must not outlive it
         revoke_tokens(db, u.id)
@@ -97,6 +99,7 @@ def update_user(uid: int, body: UserPatch, request: Request, p: Principal = Depe
             raise HTTPException(400, err)
         u.password_hash, u.must_change_password = hash_password(body.password), True
         db.query(m.Session).filter_by(user_id=u.id).delete()
+        devices.forget(db, u)
         revoke_tokens(db, u.id)
         changes["password_reset"] = True
     if body.unlock:

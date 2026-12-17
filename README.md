@@ -135,7 +135,8 @@ Encryption at rest: put the Docker data dir / volumes and backups on LUKS-encryp
 ## Status — phase 1 (vertical slice)
 
 Done:
-* Auth: Argon2id, mandatory TOTP + recovery codes, lockout + rate limit, sessions with revoke, re-auth for sensitive actions,
+* Auth: Argon2id, mandatory TOTP + recovery codes (asked only on unusual sign-ins: trusted browsers), lockout + rate
+  limit, sessions with revoke, re-auth for sensitive actions,
   scoped API tokens, audit log, roles, admin user management, CSRF protection, TLS (Caddy).
 * Ingestion: common ingest model with context window (before/after), dedup by hash, upload (files/folders/ZIP, per-file or
   combined), watched import dir, WhatsApp connector (registration via UI, auto/override modes, overrides,
