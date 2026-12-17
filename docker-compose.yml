@@ -66,12 +66,14 @@ services:
     <<: *backend
     command: ["python", "-m", "soroka.scheduler"]
 
-  # the handwriting reader (reader/Dockerfile; built by reader/ensure.sh): a vision-language model that the night
-  # job (soroka/pipeline/handwriting.py) asks to read the lines Tesseract read badly. 3 threads, and a low CPU share:
-  # the api, the database and the page workers come first. The model (5.8 GB) is mapped from the image, not copied:
-  # it takes memory while it reads and goes again when the server sleeps (after 15 idle minutes).
+  # the handwriting reader: llama.cpp's server with a vision-language model (in the volume soroka-reader-models, put
+  # there by reader/ensure.sh) that the night job (soroka/pipeline/handwriting.py) asks to read the lines Tesseract
+  # read badly. 3 threads, and a low CPU share: the api, the database and the page workers come first. The model
+  # (5.8 GB) is mapped from the volume, not copied: it takes memory while it reads, and goes again when the server
+  # sleeps (after 15 idle minutes).
   reader:
-    image: soroka-reader:1
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:bb30a85b3f1963cb1b731c0dc989a6762a5e9cfbb19005796aa0ee9cd8e01ba1
+    volumes: [reader_models:/models:ro]
     command: ["-m", "/models/model.gguf", "--mmproj", "/models/mmproj.gguf", "--host", "0.0.0.0", "--port", "8080",
               "-t", "3", "-c", "4096", "--parallel", "1", "--no-warmup", "--sleep-idle-seconds", "900"]
     cpu_shares: 256
@@ -110,3 +112,6 @@ volumes:
   files:
   wa_auth:
   caddydata:
+  reader_models:  # the handwriting model, filled by reader/ensure.sh (outside the project: kept by `down -v`)
+    external: true
+    name: soroka-reader-models

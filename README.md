@@ -90,7 +90,7 @@ noted in the audit log (`malware_scan_skipped`). To scan uploads up to the 100 M
 
 Services: `db` (Postgres), `redis`, `api` (FastAPI), `worker` ×4 (RQ: queues high > default > low),
 `scheduler` (retention, import folder, connector alerts, the night handwriting reading), `reader` (the handwriting
-reader: Qwen3-VL-8B on llama.cpp, image built once by `reader/ensure.sh`), `whatsapp` (connector), `web` (Caddy: TLS + UI).
+reader: Qwen3-VL-8B on llama.cpp, the model downloaded once into a volume by `reader/ensure.sh`), `whatsapp` (connector), `web` (Caddy: TLS + UI).
 
 Handwriting: lines Tesseract read badly are scored by a small line classifier (handwriting first) and read again at
 night (Admin → Settings: the hours, Cyprus time; Admin → System: progress) by the reader, about 25 s a line; what it
