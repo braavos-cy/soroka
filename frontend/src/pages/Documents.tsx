@@ -15,6 +15,7 @@ const PAGE = 60
 // search results come in smaller pages: each one is ranked and given its hit lines (more load while scrolling)
 const SEARCH_PAGE = 20
 const pageSize = (q: string) => (isSearch(q) ? SEARCH_PAGE : PAGE)
+const SEARCH_RELOAD_MS = 120000
 const AUTO_MAX = 200 // documents loaded by scrolling alone; beyond that the Load more button
 
 // per history entry (location.key): how many documents the list had loaded and how far it was scrolled when it
@@ -311,12 +312,23 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
     setSel((cur) => { const next = new Set([...cur].filter((id) => have.has(id))); return next.size === cur.size ? cur : next })
   }, [items])
   // something changed (an upload, a processing step, another user's edit): the store's status check notices within 5 s
-  // and tells every open page; that also covers documents being processed, so the list has no poll of its own
+  // and tells every open page; that also covers documents being processed, so the list has no poll of its own.
+  // Search results are found, ranked and given their hit lines again each time: while documents are processed that
+  // came every 20 s for every open search. They are refreshed at most every SEARCH_RELOAD_MS (a change in between is
+  // picked up at the end of it); the user's own actions reload them at once (load() directly).
   useEffect(() => {
-    const h = () => load()
+    let last = Date.now() // the list was loaded just now (a new query or a new list)
+    let timer: number | undefined
+    const run = () => { timer = undefined; last = Date.now(); load() }
+    const h = () => {
+      if (!isSearch(query())) return load()
+      const wait = last + SEARCH_RELOAD_MS - Date.now()
+      if (wait <= 0) run()
+      else if (timer === undefined) timer = window.setTimeout(run, wait)
+    }
     window.addEventListener('soroka:reload', h)
-    return () => window.removeEventListener('soroka:reload', h)
-  }, [load])
+    return () => { window.removeEventListener('soroka:reload', h); window.clearTimeout(timer) }
+  }, [load, query])
 
   const setParam = (k: string, v: string) => { const p = new URLSearchParams(params); v ? p.set(k, v) : p.delete(k); setParams(p) }
   const nSel = sel.size + upSel.size + fSel.size
