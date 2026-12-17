@@ -12,6 +12,9 @@ import { Combo, pressable, Select, useDialog } from '../components/ui'
 import { ArchiveRestore, ArrowDownWideNarrow, ArrowUpNarrowWide, Ban, Files, Download, FileText, Folder as FolderIcon, LayoutGrid, LifeBuoy, List, Pause, Play, RefreshCw, SlidersHorizontal, TagIcon, Tags, Trash2, Upload as UploadIcon, X } from 'lucide-react'
 
 const PAGE = 60
+// search results come in smaller pages: each one is ranked and given its hit lines (more load while scrolling)
+const SEARCH_PAGE = 20
+const pageSize = (q: string) => (isSearch(q) ? SEARCH_PAGE : PAGE)
 const AUTO_MAX = 200 // documents loaded by scrolling alone; beyond that the Load more button
 
 // per history entry (location.key): how many documents the list had loaded and how far it was scrolled when it
@@ -278,10 +281,10 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
 
   const { items, setItems, total, setTotal, loading, fetchList, itemsRef, shown, shownQuery, gone } = useDocList(query, toast)
   const fileTypes = useFileTypes(showFilters, total)
-  useListPlace(area, items, itemsRef, fetchList, loc.key)
+  useListPlace(area, items, itemsRef, fetchList, loc.key, pageSize(query()))
   /** reload everything loaded so far, in one request */
-  const load = useCallback(() => fetchList(0, Math.max(PAGE, itemsRef.current.length)), [fetchList])
-  const loadMore = () => fetchList(itemsRef.current.length, PAGE)
+  const load = useCallback(() => fetchList(0, Math.max(pageSize(query()), itemsRef.current.length)), [fetchList, query])
+  const loadMore = () => fetchList(itemsRef.current.length, pageSize(query()))
   const { moreRef, showMoreBtn } = useAutoLoad(items, total, loading, loadMore, fetchList, itemsRef)
   // arriving from a document ("Show in folders"): scroll to it and flash it once; load further pages until it is found
   const hl: number | undefined = (loc.state as any)?.highlight
@@ -700,14 +703,14 @@ function useFileTypes(showFilters: boolean, total: number) {
  *  ("Load more") and scrolled to the same place; saved per history entry when the list is left. Also loads the
  *  list whenever its query changes (`fetchList` is new). */
 function useListPlace(area: React.RefObject<HTMLDivElement>, items: DocSummary[], itemsRef: React.MutableRefObject<DocSummary[]>,
-  fetchList: (offset: number, n: number) => void, key: string) {
+  fetchList: (offset: number, n: number) => void, key: string, page: number) {
   const place = useRef(listPlaces.get(key))
   const restoreTop = useRef(place.current?.top)
   const firstFetch = useRef(fetchList)
   useEffect(() => {
     // only for the list as it was opened: a new search or filter starts from the top as before
     const n = fetchList === firstFetch.current ? place.current?.n : undefined
-    fetchList(0, Math.max(PAGE, n || 0))
+    fetchList(0, Math.max(page, n || 0))
   }, [fetchList])
   useLayoutEffect(() => {
     const scroller = area.current?.closest('.content')

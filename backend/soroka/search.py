@@ -24,7 +24,9 @@ MAX_BODY = 400_000
 ZWSP = "\u200b"  # zero-width space
 PART = "\x04"  # separates title / meta / body inside document.search_text
 _PUNCT = re.compile(f"([^{_W}\\s])")
-_CTRL = str.maketrans({c: " " for c in "\x01\x02\x03\x04" + ZWSP})
+# the marks and separators of stored text, made spaces (a regex: str.translate with a table takes ~20x as long on
+# Cyrillic text, 76 ms for 400k characters, and hit locating ran it over whole documents many times per search)
+_CTRL = re.compile(f"[\x01-\x04{ZWSP}]")
 
 
 def norm(s: str) -> str:
@@ -33,7 +35,7 @@ def norm(s: str) -> str:
 
 def prepare(s: str) -> str:
     """Text as it is indexed and stored for hit display."""
-    return _PUNCT.sub(lambda mo: mo.group(1) + ZWSP, norm(s).translate(_CTRL))
+    return _PUNCT.sub(lambda mo: mo.group(1) + ZWSP, _CTRL.sub(" ", norm(s)))
 
 
 def document_meta_parts(doc: m.Document) -> list[tuple[str, str]]:
@@ -61,7 +63,7 @@ def document_meta_text(doc: m.Document, filenames: list[str]) -> str:
 
 def _plain(s: str) -> str:
     """A piece of indexed text the way split_hits returns it: normalized, single spaces."""
-    return " ".join(norm(s).translate(_CTRL).split())
+    return " ".join(_CTRL.sub(" ", norm(s)).split())
 
 
 class _Locator:
@@ -96,15 +98,22 @@ class _Locator:
         return self.labels[bisect.bisect_right(self.starts, pos) - 1]
 
 
-def locate_hits(doc: m.Document, where: str, hits: list[str]) -> list[dict]:
+def locate_hits(doc: m.Document, where: str, hits: list[str], locators: dict | None = None) -> list[dict]:
     """Adds to every hit where exactly it is, so the UI can open that place:
-    text -> page (index in the current version), context -> field (see document_meta_parts)."""
+    text -> page (index in the current version), context -> field (see document_meta_parts).
+    locators: one dict per document kept across calls, so its text is prepared once, not once per call."""
+    if not hits:
+        return []
     if where == "title":
         return [{"where": "title", "text": h} for h in hits]
+    locators = {} if locators is None else locators
+    if where not in locators:
+        locators[where] = _Locator(list(enumerate((doc.content or "")[:MAX_BODY].split("\f"))) if where == "text"
+                                   else document_meta_parts(doc))
+    loc = locators[where]
+    loc.cursor = 0  # each call's hits are in text order on their own
     if where == "text":
-        loc = _Locator(list(enumerate((doc.content or "")[:MAX_BODY].split("\f"))))
         return [{"where": "text", "text": h, "page": loc.find(h)} for h in hits]
-    loc = _Locator(document_meta_parts(doc))
     out = []
     for h in hits:
         field = loc.find(h)
@@ -307,7 +316,12 @@ def _build_words_tsquery(db: DB, q: str):
     return expr, [t for op, t in parts if op != "NOT"]
 
 
-MAX_HITS = 30
+# Hit lines per part of a document: the list shows about ten beside a card, and each one costs headline work
+MAX_HITS = 10
+# Hit lines come from the start of a long text only: ts_headline reads all it is given, and ranking puts the longest
+# documents first (60 of them with up to 400k characters each took seconds). A document whose words stand only
+# further on is still found and listed, with fewer hit lines.
+HL_CHARS = 30_000
 HL_OPTS = f"StartSel=\x01,StopSel=\x02,MaxFragments={MAX_HITS},MaxWords=16,MinWords=6,FragmentDelimiter=\x03"
 
 
@@ -323,7 +337,7 @@ def headlines_by_part(tsq, q: str = "") -> list:
     st = func.coalesce(m.Document.search_text, "")
     ptq = phrase_tsquery(q)
     cfg = _phrase_config(q)
-    return [func.ts_headline(cfg, func.split_part(st, PART, n), tq, HL_OPTS)
+    return [func.ts_headline(cfg, func.left(func.split_part(st, PART, n), HL_CHARS), tq, HL_OPTS)
             for tq in ([tsq] if ptq is None else [tsq, ptq]) for n in (1, 2, 3)]
 
 

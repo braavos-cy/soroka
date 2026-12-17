@@ -15,7 +15,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
-from sqlalchemy import Boolean, Integer, and_, case, cast, exists, func, literal_column, not_, or_, select, text, true
+from sqlalchemy import (Boolean, Integer, and_, case, cast, exists, func, literal, literal_column, not_, or_, select, text,
+                        true)
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session as DB, defer
 
 from .. import appsettings
@@ -261,26 +263,47 @@ def list_documents(f: DocFilters = Depends(), q: str = "", sort: str = "received
     return {"total": total, "terms": terms, "items": items}
 
 
+RANK_MAX = 300
+
+
 def _search(qry, tsq, q: str, offset: int, limit: int) -> tuple[int, list[tuple[m.Document, list[dict]]]]:
     """One page of search results: (total, [(document, its hits)]). Documents holding the words as a phrase come
     first, then those that only hold all the words. Every occurrence comes with the part it was found in (file
     title, context: chat, sender, caption, tags, or text); in each part the whole phrase first, then the places
     with only some of the words."""
-    qry = qry.filter(m.Document.search_vector.op("@@")(tsq), *exact_filters(q))  # "quoted phrases": exact wording
+    # The documents holding the words come from the index. Planned as one query the planner read every document's
+    # vector instead (28 kB each on average, decompressed: 250 ms for 3000 documents, against 5 ms through the
+    # index): it does not count the cost of reading a vector, and a seq scan looks cheaper when most rows match.
+    db = qry.session
+    db.execute(text("SET LOCAL enable_seqscan = off"))
+    matching = select(m.Document.id).where(m.Document.search_vector.op("@@")(tsq)).scalar_subquery()
+    qry = qry.filter(m.Document.id == func.any(func.array(matching)),
+                     *exact_filters(q))  # "quoted phrases": exact wording
     keep = exact_hit_filter(q) or (lambda hit: True)
     total = qry.count()
-    phrase = phrase_match(q)
-    order = ([case((phrase, 0), else_=1)] if phrase is not None else []) + [rank(tsq).desc(),
-                                                                              m.Document.received_at.desc()]
+    phrase, score = phrase_match(q), rank(tsq)
+    if total > RANK_MAX:
+        # ranking reads each document's vector (0.1 ms each): with very many matches only the newest RANK_MAX are
+        # ranked, the older ones follow by date
+        newest = [i for i, in qry.with_entities(m.Document.id)
+                  .order_by(m.Document.received_at.desc(), m.Document.id.desc()).limit(RANK_MAX)]
+        ranked = m.Document.id == func.any(literal(newest, ARRAY(Integer)))
+        phrase = None if phrase is None else and_(ranked, phrase)
+        score = case((ranked, score), else_=-1)
+    order = ([case((phrase, 0), else_=1)] if phrase is not None else []) + [score.desc(), m.Document.received_at.desc(),
+                                                                              m.Document.id.desc()]
     heads = headlines_by_part(tsq, q)  # 3 columns, or 6 when the query also reads as a phrase
+    rows = qry.add_columns(*heads).order_by(*order).offset(offset).limit(limit).all()
+    db.execute(text("RESET enable_seqscan"))  # the rest of the request is planned as usual
     docs = []
-    for r in qry.add_columns(*heads).order_by(*order).offset(offset).limit(limit).all():
-        hits = []
+    for r in rows:
+        hits, locators = [], {}
         for n, part in enumerate(HIT_PARTS):
             loose = [x for x in split_hits(r[1 + n]) if keep(x)]
             whole = split_hits(r[4 + n]) if len(heads) == 6 else []
             # each list is in text order, which is what locate_hits needs to tell repeated lines apart
-            hits += locate_hits(r[0], part, whole) + locate_hits(r[0], part, merge_hits(whole, loose)[len(whole):])
+            hits += (locate_hits(r[0], part, whole, locators)
+                     + locate_hits(r[0], part, merge_hits(whole, loose)[len(whole):], locators))
         docs.append((r[0], hits))
     return total, docs
 
