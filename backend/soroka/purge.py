@@ -137,6 +137,22 @@ def sweep_orphan_originals(db: DB, min_age: float = ORPHAN_MIN_AGE) -> int:
     return n
 
 
+EMPTY_EVENT_MIN_AGE = 24 * 3600  # seconds: a bot's reaction and the chat's context arrive within minutes
+
+
+def purge_empty_events(db: DB, min_age: float = EMPTY_EVENT_MIN_AGE) -> int:
+    """Delete ingest events that have neither a document nor a file once older than `min_age` and no reaction is
+    waiting to be sent: a bot message whose file was already stored, or (before 5.13.4) such an upload. They kept
+    the sender, caption and context with nothing that shows or purges them. Commits. Returns the number deleted."""
+    n = db.execute(text(
+        "DELETE FROM ingest_event e WHERE e.ingested_at < now() - make_interval(secs => :age) "
+        "AND (e.reaction IS NULL OR e.reaction_sent_at IS NOT NULL) "
+        "AND NOT EXISTS (SELECT 1 FROM document d WHERE d.ingest_event_id = e.id) "
+        "AND NOT EXISTS (SELECT 1 FROM file_original f WHERE f.ingest_event_id = e.id)"), {"age": min_age}).rowcount
+    db.commit()
+    return n
+
+
 def _referenced(db: DB, blobs: dict[str, str]) -> set[str]:
     """Those of these contents (sha256 -> stored key) a file row has, by content or by key."""
     out, shas = set(), list(blobs)

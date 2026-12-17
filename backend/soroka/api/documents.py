@@ -1275,6 +1275,8 @@ def _data_version(db: DB) -> str:
                (SELECT count(*) FROM document_tag),
                (SELECT md5(coalesce(string_agg(id || ':' || coalesce(parent_id, 0) || ':' || name, ',' ORDER BY id), '')) FROM folder),
                (SELECT md5(coalesce(string_agg(id || ':' || name || ':' || color, ',' ORDER BY id), '')) FROM tag),
+               (SELECT md5(coalesce(string_agg(folder_id || ':' || tag_id, ',' ORDER BY folder_id, tag_id), ''))
+                FROM folder_tag),
                (SELECT count(*) FROM page), (SELECT max(updated_at) FROM page)""")).one()
     return "|".join(str(x) for x in row)
 

@@ -91,6 +91,9 @@ def update_folder(fid: int, body: FolderPatch, request: Request, p: Principal = 
     if body.move:
         if body.parent_id is not None and body.parent_id in subtree_ids(db, fid):
             raise HTTPException(400, "cycle")
+        # a folder deleted meanwhile (another tab): the commit failed on the foreign key, answered "folder exists"
+        if body.parent_id is not None and db.get(m.Folder, body.parent_id) is None:
+            raise HTTPException(404, "parent_not_found")
         f.parent_id = body.parent_id
     if _name_taken(db, f.parent_id, f.name, f.id):
         raise HTTPException(409, "folder_exists")

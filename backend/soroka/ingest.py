@@ -267,10 +267,16 @@ def ingest(db: DB, meta: IngestMeta, files: list[InFile], uploaded_by: int | Non
         raise IngestRejected(skipped[0]["reason"])
     if duplicates and not created:
         reactions.queue(db, ev, reactions.SAVED)  # already stored: same answer to the sender as a fresh save
+    ev_id = ev.id
+    if not created and meta.platform not in BOT_PLATFORMS:
+        # only files already stored: no event. It kept the uploader, caption and the like with no document to show
+        # or purge them (a bot's event stays a while for its reaction and context: purge_empty_events)
+        db.delete(ev)
+        ev_id = None
     db.commit()
     for d in created:
         enqueue_document(d, meta.priority)
-    return {"ingest_event_id": ev.id, "document_ids": created, "duplicates": duplicates, "skipped": skipped}
+    return {"ingest_event_id": ev_id, "document_ids": created, "duplicates": duplicates, "skipped": skipped}
 
 
 def _store_files(db: DB, meta: IngestMeta, ev: m.IngestEvent, files: list[InFile], folder_id: int | None,

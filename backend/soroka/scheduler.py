@@ -19,7 +19,7 @@ from .db import SessionLocal, now
 from .ingest import InFile, IngestMeta, IngestRejected, ensure_folder_path, ingest
 from .pipeline import handwriting
 from .pipeline.control import fail_orphaned_pages, requeue_lost_jobs
-from .purge import purge, sweep_orphan_originals
+from .purge import purge, purge_empty_events, sweep_orphan_originals
 from .search import prune_vocabulary
 from .storage import storage
 
@@ -196,6 +196,9 @@ def _hourly() -> None:
     with SessionLocal() as db:
         if n := sweep_orphan_originals(db):
             log.info("removed %d stored originals no file row names (an ingest that failed)", n)
+    with SessionLocal() as db:
+        if n := purge_empty_events(db):
+            log.info("removed %d ingest events with no document and no file", n)
     if n := cleanup_stale_uploads():
         log.info("removed %d abandoned upload sessions", n)
     if n := cleanup_tmp():

@@ -302,7 +302,7 @@ def test_lookup_indexes_exist():
     with engine.connect() as c:
         names = {r[0] for r in c.execute(text("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"))}
     assert {"ix_document_ingest_event_id", "ix_file_original_ingest_event_id", "ix_ingest_event_platform_chat_id",
-            "ix_ingest_event_reaction_pending"} <= names
+            "ix_ingest_event_reaction_pending", "ix_search_word_prefix", "ix_document_current_version_id"} <= names
 
 
 # ---------------------------------------------------------------- ingest without holding files in memory
@@ -540,3 +540,27 @@ def test_stored_originals_no_file_row_names_are_swept(api):
             os.utime(storage().path(k), (time.time() - 2 * 86400,) * 2)
         assert sweep_orphan_originals(db) == 1
     assert not storage().exists(lost_key) and storage().exists(kept_key)
+
+
+def test_an_upload_of_stored_files_leaves_no_event_and_empty_events_are_purged(api):
+    from soroka.purge import purge_empty_events
+
+    def events() -> int:
+        with SessionLocal() as db:
+            return db.query(m.IngestEvent).count()
+
+    api.upload([("same.txt", "один и тот же файл".encode())])
+    n = events()
+    r = api.post("/api/ingest", files=[("files", ("again.txt", "один и тот же файл".encode(), "text/plain"))],
+                 data={"meta": json.dumps({"caption": "лишнее"})})
+    assert r.status_code == 200 and r.json()["duplicates"] and r.json()["ingest_event_id"] is None
+    assert events() == n
+    with SessionLocal() as db:  # a bot's: one with its reaction still to send, one done with, one just now
+        old = now() - timedelta(days=2)
+        db.add_all([m.IngestEvent(platform="whatsapp", chat_id="c", reaction="👍", ingested_at=old),
+                    m.IngestEvent(platform="whatsapp", chat_id="c", reaction="👍", reaction_sent_at=old,
+                                  ingested_at=old),
+                    m.IngestEvent(platform="whatsapp", chat_id="c")])
+        db.commit()
+        assert purge_empty_events(db) == 1
+    assert events() == n + 2
