@@ -29,3 +29,10 @@ def test_hits_are_located_on_their_pages():
     assert [h["page"] for h in first] == [0, 2, 2]
     assert locate_hits(doc, "text", hits, locators) == first  # a kept locator starts from the top again
     assert locate_hits(doc, "text", [], locators) == []
+
+
+def test_words_past_the_positional_part_are_kept_once():
+    from soroka.search import _rest_words
+    assert _rest_words("договор аренды", "") == ""
+    # words the first part has are left out, the others kept once, ё as е, any case
+    assert _rest_words("договор аренды", "Договор ЗЮЗЮКАТРОН ёлка, зюзюкатрон 2023") == "зюзюкатрон елка 2023"

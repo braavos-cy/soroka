@@ -14,7 +14,10 @@ _GR = "ΆΈ-ώ"  # Greek letters, with and without accents (U+0386, U+0388-U+03C
 _W = "0-9A-Za-zА-Яа-яЁё" + _GR  # the letters and digits words are made of
 WORD_RE = re.compile(f"[{_W}]+")
 GREEK = re.compile(f"[{_GR}]")
+# Text indexed with word positions (hit lines, phrases, ranking). Further on, a document's words are indexed without
+# positions, each once: still found by them, as long as there are not more than MAX_REST_WORDS of them.
 MAX_BODY = 400_000
+MAX_REST_WORDS = 20_000
 
 
 # Queries are split into words by WORD_RE, but PostgreSQL's text parser keeps things like "IMG_1A2B.jpg",
@@ -144,10 +147,12 @@ def index_documents(db: DB, docs: list[m.Document]) -> None:
         title = prepare(doc.title)
         meta = prepare(document_meta_text(doc, filenames))
         body = prepare((doc.content or "")[:MAX_BODY])
+        rest = _rest_words(body, (doc.content or "")[MAX_BODY:])
         doc.search_text = PART.join([title, meta, body])
-        rows.append({"title": title, "meta": meta, "body": body, "id": doc.id,
+        rows.append({"title": title, "meta": meta, "body": body, "rest": rest, "id": doc.id,
                      # stemmed in Greek only where there is Greek (the other text would only add duplicate words)
-                     **{"g" + k: v if GREEK.search(v) else "" for k, v in (("title", title), ("meta", meta), ("body", body))}})
+                     **{"g" + k: v if GREEK.search(v) else ""
+                        for k, v in (("title", title), ("meta", meta), ("body", body), ("rest", rest))}})
         words |= {w.lower() for w in WORD_RE.findall(title + " " + meta + " " + body)
                   if 3 <= len(w) <= 40 and not w.isdigit()}
     db.flush()
@@ -157,11 +162,23 @@ def index_documents(db: DB, docs: list[m.Document]) -> None:
             setweight(to_tsvector('russian', :meta), 'B') || setweight(to_tsvector('english', :meta), 'B') ||
             setweight(to_tsvector('russian', :body), 'C') || setweight(to_tsvector('english', :body), 'D') ||
             setweight(to_tsvector('greek', :gtitle), 'A') || setweight(to_tsvector('greek', :gmeta), 'B') ||
-            setweight(to_tsvector('greek', :gbody), 'C')
+            setweight(to_tsvector('greek', :gbody), 'C') ||
+            strip(to_tsvector('russian', :rest)) || strip(to_tsvector('english', :rest)) ||
+            strip(to_tsvector('greek', :grest))
         WHERE id = :id"""), rows)
     if words:
         db.execute(text("INSERT INTO search_word(word) SELECT unnest(CAST(:w AS text[])) ON CONFLICT DO NOTHING"),
                    {"w": sorted(words)})
+
+
+def _rest_words(body: str, rest: str) -> str:
+    """The words of a document's text past MAX_BODY that its first part does not have, each once (a tsvector holds
+    at most 1 MB: 2,000 more pages of words with positions would not fit)."""
+    if not rest:
+        return ""
+    head = {w.lower() for w in WORD_RE.findall(body)}
+    new = dict.fromkeys(w for w in (w.lower() for w in WORD_RE.findall(norm(rest))) if w not in head)
+    return " ".join(list(new)[:MAX_REST_WORDS])
 
 
 def prune_vocabulary(db: DB) -> int:
