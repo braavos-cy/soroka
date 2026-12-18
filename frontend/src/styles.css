@@ -646,3 +646,5 @@ td.nowrap { white-space: nowrap; }
 /* a page that failed to draw (ErrorBoundary), or a document / folder that is gone: a message and what to do */
 .page-error { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 24px; max-width: 560px; }
 .page-error h3 { margin: 0; font-weight: 600; }
+/* the list of the folder / filter before, until the new one's answer comes (Documents.tsx: dimmed) */
+.list-dimmed [data-doc-id] { opacity: .45; pointer-events: none; transition: opacity .15s .1s; }

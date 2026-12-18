@@ -6,7 +6,7 @@ import { StoreProvider, useStore } from './store'
 import Login, { ChangePassword } from './pages/Login'
 import Sidebar, { DND, DND_DOCS, DND_LOCKED } from './components/Sidebar'
 import { VERSION } from './version'
-import DocumentsPage from './pages/Documents'
+import DocumentsPage, { TEXT_FIELD } from './pages/Documents'
 import DocumentView from './pages/DocumentView'
 // opened now and then (and by admins only): loaded when first opened, not with the app
 const ReviewPage = lazy(() => import('./pages/Review'))
@@ -264,7 +264,7 @@ function SearchBox() {
     const h = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || !new URLSearchParams(window.location.search).get('q')) return
       const el = document.activeElement as HTMLElement | null
-      if (el && el !== searchInput.current && el.matches('input, textarea, select, [contenteditable="true"]')) return
+      if (el && el !== searchInput.current && el.matches(TEXT_FIELD)) return
       if (document.querySelector('.modal-bg')) return
       window.clearTimeout(typing.current)
       setQ('')

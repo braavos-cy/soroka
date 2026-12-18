@@ -17,6 +17,9 @@ const SEARCH_PAGE = 20
 const pageSize = (q: string) => (isSearch(q) ? SEARCH_PAGE : PAGE)
 const SEARCH_RELOAD_MS = 120000
 const AUTO_MAX = 200 // documents loaded by scrolling alone; beyond that the Load more button
+// the most one list request may ask for (backend api/documents.py list_documents: limit <= 1000). Reloading more than
+// that in one request was refused (422): the list stopped updating and Back from a document showed an empty list
+const MAX_LIST = 1000
 
 // per history entry (location.key): how many documents the list had loaded and how far it was scrolled when it
 // was left, so going back to it returns to the same place
@@ -283,8 +286,8 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const { items, setItems, total, setTotal, loading, fetchList, itemsRef, shown, shownQuery, gone } = useDocList(query, toast)
   const fileTypes = useFileTypes(showFilters, total)
   useListPlace(area, items, itemsRef, fetchList, loc.key, pageSize(query()))
-  /** reload everything loaded so far, in one request */
-  const load = useCallback(() => fetchList(0, Math.max(pageSize(query()), itemsRef.current.length)), [fetchList, query])
+  /** reload everything loaded so far, in one request (up to MAX_LIST; documents loaded past that are kept as they are) */
+  const load = useCallback(() => fetchList(0, Math.min(MAX_LIST, Math.max(pageSize(query()), itemsRef.current.length))), [fetchList, query])
   const loadMore = () => fetchList(itemsRef.current.length, pageSize(query()))
   const { moreRef, showMoreBtn } = useAutoLoad(items, total, loading, loadMore, fetchList, itemsRef)
   // arriving from a document ("Show in folders"): scroll to it and flash it once; load further pages until it is found
@@ -293,7 +296,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   useEffect(() => {
     if (!hl || hlDone.current === loc.key || loading) return
     if (!items.some((d) => d.id === hl)) {
-      if (items.length && items.length < total && items.length < 2000) loadMore()
+      if (items.length && items.length < total && items.length < MAX_LIST) loadMore()
       else if (items.length >= total && total > 0) hlDone.current = loc.key
       return
     }
@@ -356,6 +359,9 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   // before fetchList has cleared them): not shown, or the old list flashed up as results of the new search
   const stale = (() => { const q = query(); return q !== shownQuery.current && (isSearch(q) || isSearch(shownQuery.current)) })()
   const docsShown = upFilter || stale ? [] : items  // the upload filters show uploads only
+  // another folder or filter, its answer not here yet: the documents of the one before are dimmed and cannot be
+  // clicked or dragged (they showed under the new folder's name as if they were in it)
+  const dimmed = !stale && query() !== shownQuery.current && shownQuery.current !== null
   // everything the list shows (documents loaded so far and the uploads in it): the "Select all" link and Ctrl+A
   const selectAll = () => { setSel(new Set(docsShown.map((d) => d.id))); setUpSel(new Set(upVisible.map((u) => u.id))); setFSel(new Set(subfolders.map((f) => f.id))) }
   const selectAllNow = useRef(selectAll)
@@ -369,7 +375,8 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
     const h = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector('.modal-bg')) return
       const el = document.activeElement as HTMLElement | null
-      if (el?.matches('input, textarea, select, [contenteditable="true"]')) return // a field keeps its own keys
+      // a field keeps its own keys; a ticked checkbox (how a selection usually starts) is not a field
+      if (el?.matches(TEXT_FIELD)) return
       if (e.key === 'Escape' && selCount.current > 0) {
         e.preventDefault()
         setSel(new Set()); setUpSel(new Set()); setFSel(new Set())
@@ -603,7 +610,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
         </> : <>
         <div className="tb-title">
           <h2>{heading}</h2>
-          <span className="muted">{params.get('q') ? `${total} ${t('results')}` : home ? plural(t, lang, subfolders.length, 'pl_folders') : plural(t, lang, total, 'pl_docs')}</span>
+          <span className="muted">{params.get('q') ? ((loading || stale) && !docsShown.length ? t('searching') : `${total} ${t('results')}`) : dimmed ? t('loading') : home ? plural(t, lang, subfolders.length, 'pl_folders') : plural(t, lang, total, 'pl_docs')}</span>
           {upVisible.length > 0 && <button className="link small" onClick={() => setParam('upload', upFilter ? '' : 'uploading')}>· {upVisible.length} {t('up_count')}</button>}
         </div>
         <span className="spacer" />
@@ -659,13 +666,13 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
           ))}
         </div>
       ) : layout === 'grid' ? (
-        <div className="grid">
+        <div className={'grid' + (dimmed ? ' list-dimmed' : '')}>
           {subfolders.map((f) => <FolderCard key={'f' + f.id} f={f} kids={kidCount.get(f.id) || 0} selected={fSel.has(f.id)} over={dropOver === f.id} acts={folderActs} />)}
           {upVisible.map((u) => <UploadCard key={u.id} {...upProps(u)} />)}
           {docsShown.map(card)}
         </div>
       ) : (
-        <table className="list docs-list">
+        <table className={'list docs-list' + (dimmed ? ' list-dimmed' : '')}>
           <thead><tr><th style={{ width: 30 }}><input type="checkbox" checked={sel.size === items.length && items.length > 0} onChange={(e) => setSel(e.target.checked ? new Set(items.map((d) => d.id)) : new Set())} /></th>
             <th>{t('title')}</th><th>{t('folder')}</th>{view === 'active' && <th>{t('tags')}</th>}<th>{t('source')}</th><th>{t('received')}</th><th>{t('status')}</th></tr></thead>
           <tbody>
@@ -684,6 +691,9 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
     </div>
   )
 }
+
+/** What counts as a field with its own keys (Ctrl+A, Esc): not a checkbox or radio button. */
+export const TEXT_FIELD = 'input:not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable="true"]'
 
 /** Whether a list query (see DocumentsPage's query()) is a search. */
 const isSearch = (s: string | null) => !!s && new URLSearchParams(s).has('q')
@@ -722,7 +732,7 @@ function useListPlace(area: React.RefObject<HTMLDivElement>, items: DocSummary[]
   useEffect(() => {
     // only for the list as it was opened: a new search or filter starts from the top as before
     const n = fetchList === firstFetch.current ? place.current?.n : undefined
-    fetchList(0, Math.max(page, n || 0))
+    fetchList(0, Math.min(MAX_LIST, Math.max(page, n || 0)))
   }, [fetchList])
   useLayoutEffect(() => {
     const scroller = area.current?.closest('.content')
@@ -956,8 +966,10 @@ function useDocList(query: () => string, toast: (m: string) => void) {
       // an answer to the same query is shown even when newer reloads are on their way: many uploads finishing one
       // after another each ask for a reload, and dropping all but the last kept every saved upload waiting for the
       // last one (each list request outlasted the gap to the next save)
-      if (q !== curQuery.current || seq < appliedSeq.current) return
-      appliedSeq.current = seq
+      // "Load more" answers are added whenever they come (also after a newer reload): dropped, the page just loaded
+      // vanished and had to be asked for again
+      if (q !== curQuery.current || (offset === 0 && seq < appliedSeq.current)) return
+      if (offset === 0) appliedSeq.current = seq
       shownQuery.current = q
       // same answer as what is on screen (next letter of the same word, background refresh): leave the list alone
       if (offset === 0) { if (text === shown.current) return; shown.current = text } else shown.current = null
@@ -967,6 +979,12 @@ function useDocList(query: () => string, toast: (m: string) => void) {
       setTotal(Math.max(0, r.total - (r.items.length - items.length)))
       setItems((cur) => {
         const next = keepUnchanged(cur, items)
+        // a reload of the first n while more are on screen (a "Load more" answered meanwhile, or more than MAX_LIST
+        // loaded): the documents after the first n stay. Replaced, the page just loaded disappeared again
+        if (offset === 0 && r.items.length >= n && cur.length > n) {
+          const have = new Set(next.map((d) => d.id))
+          return [...next, ...cur.slice(n).filter((d) => !have.has(d.id) && !gone.current.has(d.id))]
+        }
         if (offset === 0) return next
         const have = new Set(cur.map((d) => d.id)) // the list may have shifted since: no document twice
         return [...cur, ...next.filter((d) => !have.has(d.id))]

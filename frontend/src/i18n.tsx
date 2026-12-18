@@ -164,6 +164,7 @@ const en = {
   skip_dewarp_curved: 'Text lines still look curved. Try turning flattening on.',
   hist_initial: 'Automatic processing', hist_auto: 'Processed again', hist_edit: 'Changed by hand', hist_reset: 'Back to automatic', hist_reset_all: 'Everything back to automatic', hist_rescue: 'Rescued: it is a document',
   err_app_updated: 'Soroka has been updated. Reload the page to continue.', err_page_failed: 'This page could not be shown. Reload it; if that does not help, go back and try again.', reload_page: 'Reload page',
+  searching: 'Searching…',
 }
 type Key = keyof typeof en
 
@@ -329,6 +330,7 @@ const ru: Partial<Record<Key, string>> = {
   skip_dewarp_curved: 'Строки текста всё же выглядят изогнутыми. Попробуйте включить выпрямление.',
   hist_initial: 'Автоматическая обработка', hist_auto: 'Обработано заново', hist_edit: 'Изменено вручную', hist_reset: 'Снова автоматически', hist_reset_all: 'Всё снова автоматически', hist_rescue: 'Возвращено: это документ',
   err_app_updated: 'Сорока обновилась. Обновите страницу, чтобы продолжить.', err_page_failed: 'Не удалось показать эту страницу. Обновите её; если не поможет, вернитесь назад и попробуйте ещё раз.', reload_page: 'Обновить страницу',
+  searching: 'Ищем…',
 }
 
 export type Lang = 'ru' | 'en'
