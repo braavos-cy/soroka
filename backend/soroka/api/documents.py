@@ -381,7 +381,10 @@ def page_summary(p: m.Page) -> dict:
 
 def _get_doc(db: DB, doc_id: int, lock: bool = False) -> m.Document:
     """lock: the row is locked until the commit (two edits of the same document wait for each other)."""
-    d = db.get(m.Document, doc_id, with_for_update=lock)
+    if lock:
+        # the row alone: the document is loaded with outer joins, and Postgres does not lock their nullable side
+        db.execute(select(m.Document.id).where(m.Document.id == doc_id).with_for_update())
+    d = db.get(m.Document, doc_id, populate_existing=lock)
     if d is None:
         raise HTTPException(404)
     return d

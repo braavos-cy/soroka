@@ -381,6 +381,22 @@ def test_bulk_tagging_makes_documents_findable_by_the_tag(api):
     assert found == set(ids[1:])
 
 
+def test_editing_a_document_saves_title_folder_and_tags(api):
+    """The edit locks the document row (two quick tag edits could lose one); the lock must not break the edit itself
+    (FOR UPDATE on the document's eager outer joins was refused by Postgres: every edit failed)."""
+    (doc,) = api.upload([("edit.txt", "заметка для правки".encode())])
+    run_jobs()
+    folder = api.post("/api/folders", json={"name": "Справки"}).json()["id"]
+    tag = api.post("/api/tags", json={"name": "Важное", "color": "#888"}).json()["id"]
+    r = api.patch(f"/api/documents/{doc}", json={"title": "Справка", "folder_id": folder, "tag_ids": [tag]})
+    assert r.status_code == 200, r.text
+    d = api.get(f"/api/documents/{doc}").json()
+    assert (d["title"], d["folder_id"], d["tags"]) == ("Справка", folder, [tag])
+    assert api.patch(f"/api/documents/{doc}", json={"clear_folder": True, "tag_ids": []}).status_code == 200
+    d = api.get(f"/api/documents/{doc}").json()
+    assert (d["folder_id"], d["tags"]) == (None, [])
+
+
 def test_many_documents_are_indexed_again_by_a_job_when_their_tag_is_renamed(api, monkeypatch):
     from soroka import search
     ids = [d for i in range(3) for d in api.upload([(f"r{i}.txt", f"письмо номер {i}".encode())])]
