@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { api, DocSummary, downloadUrl, Folder } from '../api'
+import { api, DocSummary, downloadUrl, Folder, writeCount } from '../api'
 import { errText, plural, useT } from '../i18n'
-import { folderPath, folderPaths, useStore } from '../store'
+import { currentDataVersion, folderPath, folderPaths, useStore } from '../store'
 import { DND, DND_DOCS, DND_LOCKED } from '../components/Sidebar'
 import { setMultiDragImage } from '../components/dragGhost'
 import UploadModal, { checkItems, dragVerdict, Item, itemsFromDrop, skippedMessage, toUploads } from '../components/Upload'
@@ -24,6 +24,11 @@ const MAX_LIST = 1000
 // per history entry (location.key): how many documents the list had loaded and how far it was scrolled when it
 // was left, so going back to it returns to the same place
 const listPlaces = new Map<string, { n: number; top: number }>()
+/** The last answer for each of the lists seen lately (by query: folder, filters, search), first page(s) only: going
+ *  back to one shows it at once. It is fetched again only when something may have changed since it was fetched: the
+ *  server's data fingerprint (store) moved on, or this tab sent a change (api writeCount). */
+const listCache = new Map<string, { text: string; n: number; seq: number; version: string | null; writes: number }>()
+const LIST_CACHE_SIZE = 20
 
 // sort: a field from the dropdown plus a direction (the arrow button); choosing a field starts in its natural direction
 const SORT_FIELDS = ['received', 'date', 'title', 'size', 'pages'] as const
@@ -272,7 +277,7 @@ function dragOutFile(docs: DocSummary[]): string | null {
 
 export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 'trash' }) {
   const { t, lang } = useT()
-  const { folders, user, reload, toast, tagById } = useStore()
+  const { folders, user, reload, toast, tagById, unfiledTotal } = useStore()
   const dlg = useDialog()
   const [params, setParams] = useSearchParams()
   const nav = useNavigate()
@@ -369,6 +374,11 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   // another folder or filter, its answer not here yet: the documents of the one before are dimmed and cannot be
   // clicked or dragged (they showed under the new folder's name as if they were in it)
   const dimmed = !stale && query() !== shownQuery.current && shownQuery.current !== null
+  // how many documents a folder (or "Not in folders") holds is known from the folder list: said at once while its
+  // documents load. Not with a filter or the upload filter, which list fewer
+  const folderParam = params.get('folder')
+  const knownCount = view !== 'active' || docFilter || upFilter || params.get('status') || !folderParam || folderParam === 'root' ? null
+    : folderParam === 'none' ? unfiledTotal : folders.find((f) => f.id === Number(folderParam))?.count ?? null
   // everything the list shows (documents loaded so far and the uploads in it): the "Select all" link and Ctrl+A
   const selectAll = () => { setSel(new Set(docsShown.map((d) => d.id))); setUpSel(new Set(upVisible.map((u) => u.id))); setFSel(new Set(subfolders.map((f) => f.id))) }
   const selectAllNow = useRef(selectAll)
@@ -644,7 +654,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
         </> : <>
         <div className="tb-title">
           <h2>{heading}</h2>
-          <span className="muted">{params.get('q') ? ((loading || stale) && !docsShown.length ? t('searching') : `${total} ${t('results')}`) : dimmed ? t('loading') : home ? plural(t, lang, subfolders.length, 'pl_folders') : plural(t, lang, total, 'pl_docs')}</span>
+          <span className="muted">{params.get('q') ? ((loading || stale) && !docsShown.length ? t('searching') : `${total} ${t('results')}`) : dimmed ? (knownCount == null ? t('loading') : plural(t, lang, knownCount, 'pl_docs')) : home ? plural(t, lang, subfolders.length, 'pl_folders') : plural(t, lang, total, 'pl_docs')}</span>
           {upVisible.length > 0 && <button className="link small" onClick={() => setParam('upload', upFilter ? '' : 'uploading')}>· {upVisible.length} {t('up_count')}</button>}
         </div>
         <span className="spacer" />
@@ -777,7 +787,8 @@ function useListPlace(area: React.RefObject<HTMLDivElement>, items: DocSummary[]
   const place = useRef(listPlaces.get(key))
   const restoreTop = useRef(place.current?.top)
   const firstFetch = useRef(fetchList)
-  useEffect(() => {
+  // layout: a list remembered (useDocList) replaces the one before ahead of the next paint, without a "Loading…" frame
+  useLayoutEffect(() => {
     // only for the list as it was opened: a new search or filter starts from the top as before
     const n = fetchList === firstFetch.current ? place.current?.n : undefined
     fetchList(0, Math.min(MAX_LIST, Math.max(page, n || 0)))
@@ -995,11 +1006,47 @@ function useDocList(query: () => string, toast: (m: string) => void) {
   // documents whose permanent deletion is under way: gone from the list at once (emptying a large trash takes a while)
   const gone = useRef<Set<number>>(new Set())
   /** offset 0: (re)load the first n documents in place of the list; offset > 0: add the next n ("Load more") */
+  /** puts an answer on screen (unless it is the one there already) */
+  const show = useCallback((text: string, q: string, offset: number, n: number) => {
+    const same = q === shownQuery.current // a refresh of the list on screen (not another folder, filter or search)
+    shownQuery.current = q
+    // same answer as what is on screen (next letter of the same word, background refresh): leave the list alone
+    if (offset === 0) { if (text === shown.current) return; shown.current = text } else shown.current = null
+    const r = JSON.parse(text)
+    // documents being deleted stay hidden until the deletion is done (the server lists them until it commits)
+    const items = r.items.filter((d: DocSummary) => !gone.current.has(d.id))
+    setTotal(Math.max(0, r.total - (r.items.length - items.length)))
+    setItems((cur) => {
+      const next = keepUnchanged(cur, items)
+      // a reload of the first n while more are on screen (a "Load more" answered meanwhile, or more than MAX_LIST
+      // loaded): the documents after the first n stay. Replaced, the page just loaded disappeared again. Not those
+      // of another list: they were added under the new one
+      if (offset === 0 && same && r.items.length >= n && cur.length > n) {
+        const have = new Set(next.map((d) => d.id))
+        return [...next, ...cur.slice(n).filter((d) => !have.has(d.id) && !gone.current.has(d.id))]
+      }
+      if (offset === 0) return next
+      const have = new Set(cur.map((d) => d.id)) // the list may have shifted since: no document twice
+      return [...cur, ...next.filter((d) => !have.has(d.id))]
+    })
+  }, [])
   const fetchList = useCallback((offset: number, n: number) => {
     const seq = ++loadSeq.current
     const q = query()
     curQuery.current = q
+    // another list opened (folder, filter, search) that was seen lately: shown at once from what was remembered,
+    // and not asked for again when nothing can have changed since
+    const cached = offset === 0 && q !== shownQuery.current ? listCache.get(q) : undefined
+    if (cached) {
+      appliedSeq.current = seq
+      show(cached.text, q, 0, n)
+      if (cached.version === currentDataVersion() && cached.writes === writeCount() && cached.n >= n) {
+        setLoading(false)
+        return
+      }
+    }
     setLoading(true)
+    const version = currentDataVersion(), writes = writeCount() // what this answer is up to date with
     // a new search (other text, or into / out of a search): what is on screen answers another question, so it goes
     // and "Loading…" shows until the answer comes. Kept, it flashed: the plain list shown as search results, or the
     // results for "te" (one match) still there while "test" (none) was asked. A refresh of the same query and
@@ -1016,30 +1063,17 @@ function useDocList(query: () => string, toast: (m: string) => void) {
       // last one (each list request outlasted the gap to the next save)
       // "Load more" answers are added whenever they come (also after a newer reload): dropped, the page just loaded
       // vanished and had to be asked for again
+      if (offset === 0 && seq >= (listCache.get(q)?.seq ?? 0)) {  // remembered (the newest of most recently used)
+        listCache.delete(q)
+        listCache.set(q, { text, n, seq, version, writes })
+        if (listCache.size > LIST_CACHE_SIZE) listCache.delete(listCache.keys().next().value!)
+      }
       if (q !== curQuery.current || (offset === 0 && seq < appliedSeq.current)) return
       if (offset === 0) appliedSeq.current = seq
-      shownQuery.current = q
-      // same answer as what is on screen (next letter of the same word, background refresh): leave the list alone
-      if (offset === 0) { if (text === shown.current) return; shown.current = text } else shown.current = null
-      const r = JSON.parse(text)
-      // documents being deleted stay hidden until the deletion is done (the server lists them until it commits)
-      const items = r.items.filter((d: DocSummary) => !gone.current.has(d.id))
-      setTotal(Math.max(0, r.total - (r.items.length - items.length)))
-      setItems((cur) => {
-        const next = keepUnchanged(cur, items)
-        // a reload of the first n while more are on screen (a "Load more" answered meanwhile, or more than MAX_LIST
-        // loaded): the documents after the first n stay. Replaced, the page just loaded disappeared again
-        if (offset === 0 && r.items.length >= n && cur.length > n) {
-          const have = new Set(next.map((d) => d.id))
-          return [...next, ...cur.slice(n).filter((d) => !have.has(d.id) && !gone.current.has(d.id))]
-        }
-        if (offset === 0) return next
-        const have = new Set(cur.map((d) => d.id)) // the list may have shifted since: no document twice
-        return [...cur, ...next.filter((d) => !have.has(d.id))]
-      })
+      show(text, q, offset, n)
     })
       .catch((e) => { if (seq === loadSeq.current) toast(e.detail) }).finally(() => { if (seq === loadSeq.current) setLoading(false) })
-  }, [query])
+  }, [query, show])
   return { items, setItems, total, setTotal, loading, fetchList, itemsRef, shown, shownQuery, gone }
 }
 

@@ -10,7 +10,18 @@ export function setReauthHandler(h: () => Promise<boolean>) { reauthHandler = h 
 let unauthHandler: (() => void) | null = null
 export function setUnauthHandler(h: () => void) { unauthHandler = h }
 
+/** Changes this tab has sent (every request but a GET, counted when it is through): a list remembered before one may
+ *  be out of date even while the server's data fingerprint has not been polled yet (see Documents listCache). */
+let writes = 0
+export const writeCount = () => writes
+
 export async function api<T = any>(path: string, opts: Opts = {}): Promise<T> {
+  const method = opts.method || (opts.form || opts.body !== undefined ? 'POST' : 'GET')
+  if (method === 'GET') return apiCall<T>(path, opts)
+  try { return await apiCall<T>(path, opts) } finally { writes++ }
+}
+
+async function apiCall<T>(path: string, opts: Opts): Promise<T> {
   const headers: Record<string, string> = { 'x-requested-with': 'soroka' }
   let body: BodyInit | undefined
   if (opts.form) body = opts.form
@@ -34,7 +45,7 @@ export async function api<T = any>(path: string, opts: Opts = {}): Promise<T> {
       detail = statusCode(r.status)
     }
     if (r.status === 403 && detail === 'reauth_required' && !opts.noReauth && reauthHandler) {
-      if (await reauthHandler()) return api(path, { ...opts, noReauth: true })
+      if (await reauthHandler()) return apiCall(path, { ...opts, noReauth: true })
     }
     if (r.status === 401 && (detail === 'not_authenticated' || detail === 'mfa_required') && unauthHandler) unauthHandler()
     throw new ApiError(r.status, detail)

@@ -17,6 +17,12 @@ type Store = {
   /** a short message at the bottom; `action`: a button in it (Undo), the message then stays longer */
   toast: (msg: string, action?: ToastAction) => void
 }
+/** The data fingerprint the open lists were last reloaded for (null before the first status check): a list remembered
+ *  for another version is fetched again when it is shown (see Documents listCache). */
+let dataVersion: string | null = null
+export const currentDataVersion = () => dataVersion
+
+
 export type ToastAction = { label: string; run: () => void }
 
 // while the processing queues are busy, other open pages are told to reload at most this often
@@ -67,6 +73,7 @@ export function StoreProvider({ user: initialUser, children }: { user: User; chi
         loadLists(); window.dispatchEvent(new Event('soroka:reload'))
       }
       version.current = s.version
+      dataVersion = s.version
     } catch { /* offline / logged out */ }
   }, [loadLists])
   const reload = useCallback(() => { loadLists(); poll() }, [loadLists, poll])
