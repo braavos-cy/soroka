@@ -180,19 +180,23 @@ function parseSort(s: string | null): [SortField, 'asc' | 'desc'] {
 // filters in the Filters panel; dates count once per range
 const FILTER_GROUPS = [['source'], ['file_type'], ['review', 'upload'], ['language'], ['received_from', 'received_to'], ['date_from', 'date_to'], ['sender'], ['chat']]
 
-type UpProps = { task: UpTask; selected: boolean; onToggle: () => void; onPause: () => void; onResume: () => void; onCancel: () => void }
+/** What an upload card / row can do: one unchanging object for all of them (like CardActs) */
+type UpActs = { toggle: (id: string) => void; pause: (id: string) => void; resume: (id: string) => void; cancel: (id: string) => void }
+type UpProps = { task: UpTask; selected: boolean; acts: UpActs }
+// upload cards drawn at most; the rest of a large queue is one line ("+ 350 more uploads waiting")
+const UP_SHOWN = 50
 
 const upPct = (u: UpTask) => (u.size ? Math.floor((u.sent / u.size) * 100) : 100)
 const canPause = (u: UpTask) => u.state === 'queued' || u.state === 'uploading'
 const canResume = (u: UpTask) => u.state === 'paused' || u.state === 'error'
 
-function UpButtons({ task, onPause, onResume, onCancel }: Omit<UpProps, 'selected' | 'onToggle'>) {
+function UpButtons({ task, acts }: { task: UpTask; acts: UpActs }) {
   const { t } = useT()
-  const stop = (f: () => void) => (e: React.MouseEvent) => { e.stopPropagation(); f() }
+  const stop = (f: (id: string) => void) => (e: React.MouseEvent) => { e.stopPropagation(); f(task.id) }
   return <>
-    {canPause(task) && <button title={t('up_pause')} onClick={stop(onPause)}><Pause size={14} /></button>}
-    {canResume(task) && <button title={t('up_resume')} onClick={stop(onResume)}><Play size={14} /></button>}
-    {task.state !== 'saving' && <button className="danger" title={t('up_cancel')} onClick={stop(onCancel)}><X size={14} /></button>}
+    {canPause(task) && <button title={t('up_pause')} onClick={stop(acts.pause)}><Pause size={14} /></button>}
+    {canResume(task) && <button title={t('up_resume')} onClick={stop(acts.resume)}><Play size={14} /></button>}
+    {task.state !== 'saving' && <button className="danger" title={t('up_cancel')} onClick={stop(acts.cancel)}><X size={14} /></button>}
   </>
 }
 
@@ -206,13 +210,15 @@ function upStatus(u: UpTask, t: (k: string) => string): string {
   return t('up_' + u.state)
 }
 
-/** An upload in progress, shown as a card until the server has created the document. */
-function UploadCard(p: UpProps) {
+/** An upload in progress, shown as a card until the server has created the document. Memoized: redrawn only when
+ *  its upload (a new copy when it changed, see uploads.tsx) or its selection changes. */
+const UploadCard = memo(function UploadCard(p: UpProps) {
   const { t } = useT()
   const u = p.task, pct = upPct(u)
+  const toggle = () => p.acts.toggle(u.id)
   return (
-    <div data-upload-id={u.id} className={'doc-card upload-card' + (p.selected ? ' sel' : '') + ' up-' + u.state} onClick={p.onToggle}>
-      <input type="checkbox" className="chk" checked={p.selected} onClick={(e) => e.stopPropagation()} onChange={p.onToggle} />
+    <div data-upload-id={u.id} className={'doc-card upload-card' + (p.selected ? ' sel' : '') + ' up-' + u.state} onClick={toggle}>
+      <input type="checkbox" className="chk" checked={p.selected} onClick={(e) => e.stopPropagation()} onChange={toggle} />
       {/* everything about the upload sits in the picture area, the body holds only the name: the card is exactly
           as tall as the document card that replaces it, so nothing around it moves at the hand-over */}
       <div className="thumb up-thumb">
@@ -222,7 +228,7 @@ function UploadCard(p: UpProps) {
         <div className="small muted">{fmtMB(u.sent)} / {fmtMB(u.size)} MB</div>
         <div className="row up-actions">
           <span className={'small ' + (u.state === 'error' ? 'danger-text' : 'muted')} title={upStatus(u, t)}>{upStatus(u, t)}</span>
-          <UpButtons {...p} />
+          <UpButtons task={u} acts={p.acts} />
         </div>
       </div>
       <div className="body">
@@ -231,21 +237,22 @@ function UploadCard(p: UpProps) {
       </div>
     </div>
   )
-}
+})
 
-function UploadRow(p: UpProps) {
+const UploadRow = memo(function UploadRow(p: UpProps) {
   const { t } = useT()
   const u = p.task, pct = upPct(u)
+  const toggle = () => p.acts.toggle(u.id)
   return (
-    <tr data-upload-id={u.id} className={'upload-row up-' + u.state + (p.selected ? ' sel' : '')} onClick={p.onToggle}>
-      <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={p.selected} onChange={p.onToggle} /></td>
+    <tr data-upload-id={u.id} className={'upload-row up-' + u.state + (p.selected ? ' sel' : '')} onClick={toggle}>
+      <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={p.selected} onChange={toggle} /></td>
       <td className="title-cell"><FileName name={u.name} /><div className="progress"><div style={{ width: `${pct}%` }} /></div></td>
       <td colSpan={3} className="small muted">{fmtMB(u.sent)} / {fmtMB(u.size)} MB · {pct}%</td>
       <td className="small">{upStatus(u, t)}</td>
-      <td className="up-actions"><UpButtons {...p} /></td>
+      <td className="up-actions"><UpButtons task={u} acts={p.acts} /></td>
     </tr>
   )
-}
+})
 
 /** Documents dragged out of the browser (onto the desktop, a folder, or an installed app such as WhatsApp Desktop)
  *  arrive as a file: one document as its PDF, several as a zip of their PDFs. Only those with a PDF (processed) are
@@ -340,7 +347,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const { band, startBand } = useRubberBand(area, sel, upSel, fSel, setSel, setUpSel, setFSel)
   const folderToggle = (id: number) => setFSel((cur) => { const s = new Set(cur); s.has(id) ? s.delete(id) : s.add(id); return s })
   const toggle = (id: number) => setSel((cur) => { const s = new Set(cur); s.has(id) ? s.delete(id) : s.add(id); return s })
-  const upToggle = (id: string) => { const s = new Set(upSel); s.has(id) ? s.delete(id) : s.add(id); setUpSel(s) }
+  const upToggle = (id: string) => setUpSel((cur) => { const s = new Set(cur); s.has(id) ? s.delete(id) : s.add(id); return s })
   // uploads in progress: only in the main list, only those going to the folder shown; optional state filter
   const upFilter = params.get('upload') || ''
   // a saved upload's card gives way to its document card the moment the list shows that document (no gap)
@@ -397,8 +404,14 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
     await uploads.cancel(ids)
     setUpSel((s) => { const x = new Set(s); ids.forEach((i) => x.delete(i)); return x })
   }
-  const upProps = (u: UpTask) => ({ task: u, selected: upSel.has(u.id), onToggle: () => upToggle(u.id),
-    onPause: () => uploads.pause([u.id]), onResume: () => uploads.resume([u.id]), onCancel: () => cancelUploads([u.id]) })
+  const upActsNow = useRef<UpActs>(null as any)
+  upActsNow.current = { toggle: upToggle, pause: (id) => uploads.pause([id]), resume: (id) => uploads.resume([id]), cancel: (id) => cancelUploads([id]) }
+  const upActs = useMemo<UpActs>(() => ({
+    toggle: (id) => upActsNow.current.toggle(id), pause: (id) => upActsNow.current.pause(id),
+    resume: (id) => upActsNow.current.resume(id), cancel: (id) => upActsNow.current.cancel(id),
+  }), [])
+  const upProps = (u: UpTask) => ({ task: u, selected: upSel.has(u.id), acts: upActs })
+  const upMore = upVisible.length - UP_SHOWN
   const bulk = async (action: string, extra: any = {}) => {
     // folders sent to the trash are deleted (only their documents can be restored): asked first, as in the sidebar
     if (action === 'trash' && fSel.size && !(await dlg.confirm({ title: t('to_trash') + '?', message: t('confirm_trash_folders'), ok: t('to_trash'), danger: true }))) return
@@ -668,7 +681,8 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
       ) : layout === 'grid' ? (
         <div className={'grid' + (dimmed ? ' list-dimmed' : '')}>
           {subfolders.map((f) => <FolderCard key={'f' + f.id} f={f} kids={kidCount.get(f.id) || 0} selected={fSel.has(f.id)} over={dropOver === f.id} acts={folderActs} />)}
-          {upVisible.map((u) => <UploadCard key={u.id} {...upProps(u)} />)}
+          {upVisible.slice(0, UP_SHOWN).map((u) => <UploadCard key={u.id} {...upProps(u)} />)}
+          {upMore > 0 && <div className="up-more muted small">{t('up_more').replace('{n}', String(upMore))}</div>}
           {docsShown.map(card)}
         </div>
       ) : (
@@ -677,7 +691,8 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
             <th>{t('title')}</th><th>{t('folder')}</th>{view === 'active' && <th>{t('tags')}</th>}<th>{t('source')}</th><th>{t('received')}</th><th>{t('status')}</th></tr></thead>
           <tbody>
             {subfolders.map((f) => <FolderRow key={'f' + f.id} f={f} kids={kidCount.get(f.id) || 0} selected={fSel.has(f.id)} over={dropOver === f.id} acts={folderActs} />)}
-            {upVisible.map((u) => <UploadRow key={u.id} {...upProps(u)} />)}
+            {upVisible.slice(0, UP_SHOWN).map((u) => <UploadRow key={u.id} {...upProps(u)} />)}
+            {upMore > 0 && <tr><td /><td colSpan={6} className="muted small">{t('up_more').replace('{n}', String(upMore))}</td></tr>}
             {docsShown.map((d) => (
               <DocRow key={d.id} d={d} selected={sel.has(d.id)} view={view} folder={paths.get(d.folder_id) || ''} acts={acts} />
             ))}

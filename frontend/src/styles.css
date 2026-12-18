@@ -648,3 +648,5 @@ td.nowrap { white-space: nowrap; }
 .page-error h3 { margin: 0; font-weight: 600; }
 /* the list of the folder / filter before, until the new one's answer comes (Documents.tsx: dimmed) */
 .list-dimmed [data-doc-id] { opacity: .45; pointer-events: none; transition: opacity .15s .1s; }
+/* the rest of a large upload queue, after the first cards (Documents.tsx UP_SHOWN) */
+.up-more { display: flex; align-items: center; justify-content: center; text-align: center; padding: 12px; border: 1px dashed var(--border); border-radius: 8px; }

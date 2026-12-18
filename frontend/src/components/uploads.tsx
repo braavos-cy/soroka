@@ -1,7 +1,7 @@
 // Upload manager: uploads run in the background (the dialog only queues them) and show as cards in the
 // document list until the server has created the document. Files go in chunks to a resumable upload session
 // (/api/uploads), so an upload can be paused and resumed from where it stopped, or cancelled.
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { api, ApiError, Folder } from '../api'
 import { useStore } from '../store'
 import { useT } from '../i18n'
@@ -48,13 +48,18 @@ export const isActive = (s: UpState) => s === 'queued' || s === 'uploading' || s
 
 class Stopped extends Error {}
 
-// a lost connection (network down, server restarting) is retried by itself after these pauses, then left to Resume
-const RETRY_S = [2, 5, 10, 20]
+// a lost connection (network down, server restarting) is retried by itself after these pauses, then left to Resume.
+// About two minutes in all: an update restarts the server for longer than the half minute this used to wait
+const RETRY_S = [2, 5, 10, 20, 30, 60]
+// answers that mean "not now" rather than "no": the web server finds the API down (502) or too slow (504) while it
+// restarts, or the server asks to wait (503, 429). Only a lost connection (status 0) was retried, so every upload
+// running during an update stopped with an error, and each one had to be resumed by hand
+const RETRY_STATUS = [0, 429, 502, 503, 504]
 
 /** What went wrong, as a code with its own message (i18n err_<code>): the browser's own errors ("TypeError: Failed
  *  to fetch") mean nothing to people. */
 function errorCode(e: any): string {
-  if (e instanceof ApiError) return e.status === 0 ? 'network_error' : e.detail || 'upload_failed'
+  if (e instanceof ApiError) return RETRY_STATUS.includes(e.status) ? 'network_error' : e.detail || 'upload_failed'
   if (e instanceof TypeError) return 'network_error'  // fetch() could not reach the server
   if (e?.name === 'NotReadableError' || e?.name === 'NotFoundError') return 'file_unreadable'
   return 'upload_failed'
@@ -121,7 +126,7 @@ export function UploadsProvider({ children }: { children: React.ReactNode }) {
   const { t } = useT()
   const tasks = useRef<UpTask[]>([])
   const xhrs = useRef(new Map<string, XMLHttpRequest | null>())
-  const [, setTick] = useState(0)
+  const [tick, setTick] = useState(0)
   const frame = useRef(0)
   // progress events are frequent: re-render at most once per animation frame
   const render = useCallback(() => {
@@ -288,8 +293,22 @@ export function UploadsProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('beforeunload', h)
   }, [])
 
-  // task objects are mutated in place; every progress tick re-renders this provider with a fresh array
-  const value: Ctx = { tasks: [...tasks.current], add, pause, resume, cancel, handedOver }
+  // task objects are mutated in place; the list gets a copy of each, the same copy while nothing shown on its card
+  // changed: the cards are memoized, so a progress tick redraws only the uploads that moved (it redrew all of them,
+  // about half of the main thread with 400 files queued)
+  const snaps = useRef(new Map<string, { key: string; snap: UpTask }>())
+  const value = useMemo<Ctx>(() => {
+    const next = new Map<string, { key: string; snap: UpTask }>()
+    const list = tasks.current.map((task) => {
+      const key = [task.state, task.sent, task.size, task.error, task.retries, task.docIds?.join(',')].join('|')
+      const old = snaps.current.get(task.id)
+      const keep = old && old.key === key ? old : { key, snap: { ...task } }
+      next.set(task.id, keep)
+      return keep.snap
+    })
+    snaps.current = next
+    return { tasks: list, add, pause, resume, cancel, handedOver }
+  }, [tick, add, pause, resume, cancel, handedOver])
   return <UploadsCtx.Provider value={value}>{children}</UploadsCtx.Provider>
 }
 
