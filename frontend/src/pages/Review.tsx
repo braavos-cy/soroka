@@ -8,7 +8,8 @@ import { pressable, useDialog } from '../components/ui'
 import { Check, FileX, PenSquare } from 'lucide-react'
 import { cropLabel, cropOptions } from '../components/cropOptions'
 
-type Item = { page_id: number; document_id: number; title: string; tier: string; page_no: number; received_at: string; flagged: { stage: string; tier: string; method: string }[] }
+type Item = { page_id: number; document_id: number; title: string; tier: string; page_no: number; received_at: string; flagged: { stage: string; tier: string; method: string }[]; thumb_v: string | null }
+const LIMIT = 100 // pages asked for at once (the server's default); "100+" when there are more
 
 export default function ReviewPage() {
   const { t, lang } = useT()
@@ -21,7 +22,7 @@ export default function ReviewPage() {
   const [detail, setDetail] = useState<any>(null)
   // the crop option clicked: only highlighted; Accept applies it
   const [picked, setPicked] = useState<string | null>(null)
-  const load = useCallback(() => api<Item[]>(`/api/review?include_medium=${medium}`).then((r) => { setItems(r); setIdx((i) => Math.min(i, Math.max(0, r.length - 1))) }).catch((e) => toast(e.detail)), [medium])
+  const load = useCallback(() => api<Item[]>(`/api/review?include_medium=${medium}&limit=${LIMIT}`).then((r) => { setItems(r); setIdx((i) => Math.min(i, Math.max(0, r.length - 1))) }).catch((e) => toast(e.detail)), [medium])
   useEffect(() => { load() }, [load])
   useEffect(() => { window.addEventListener('soroka:reload', load); return () => window.removeEventListener('soroka:reload', load) }, [load])
   const cur = items[idx]
@@ -47,7 +48,7 @@ export default function ReviewPage() {
     <div className="review-page">
       <div className="toolbar">
         <h2 style={{ margin: 0 }}>{t('review_queue')}</h2>
-        <span className="muted">{plural(t, lang, items.length, 'pl_pages')}</span>
+        <span className="muted">{items.length >= LIMIT ? plural(t, lang, items.length, 'pl_pages').replace(' ', '+ ') : plural(t, lang, items.length, 'pl_pages')}</span>
         <span className="spacer" />
         <label className="inline"><input type="checkbox" checked={medium} onChange={(e) => setMedium(e.target.checked)} />{t('include_medium')}</label>
       </div>
@@ -56,7 +57,8 @@ export default function ReviewPage() {
         <div className="review-list">
           {items.map((it, i) => (
             <div key={it.page_id} className={'item' + (i === idx ? ' sel' : '')} onClick={() => setIdx(i)} {...pressable(() => setIdx(i))}>
-              <img src={`/api/pages/${it.page_id}/image?variant=thumb`} alt="" />
+              {/* versioned like every other thumbnail: a page edited and back in the queue showed its old picture (cached a day) */}
+              <img loading="lazy" src={`/api/pages/${it.page_id}/image?variant=thumb&v=${it.thumb_v || ''}`} alt="" />
               <div className="col" style={{ gap: 4, minWidth: 0 }}>
                 <FileName name={it.title} className="strong" />
                 <span className="small muted">{t('page')} {it.page_no} · {fmtDate(it.received_at)}</span>

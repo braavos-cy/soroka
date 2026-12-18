@@ -375,7 +375,7 @@ function System() {
   const { t } = useT()
   const { toast } = useStore()
   const [s, setS] = useState<any>(null)
-  useEffect(() => { const l = () => api('/api/admin/system').then(setS).catch(() => { /* the next poll tries again */ }); l(); const i = setInterval(l, 5000); return () => clearInterval(i) }, [])
+  useEffect(() => { const l = () => api('/api/admin/system').then(setS).catch(() => { /* the next poll tries again */ }); l(); const i = setInterval(() => { if (!document.hidden) l() }, 5000); return () => clearInterval(i) }, [])  // not in a background tab
   if (!s) return null
   return (
     <div className="row" style={{ alignItems: 'flex-start' }}>

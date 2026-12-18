@@ -379,8 +379,9 @@ def page_summary(p: m.Page) -> dict:
             "filename": p.file.filename if p.file else "", "updated_at": p.updated_at, "thumb_v": thumb_version(p)}
 
 
-def _get_doc(db: DB, doc_id: int) -> m.Document:
-    d = db.get(m.Document, doc_id)
+def _get_doc(db: DB, doc_id: int, lock: bool = False) -> m.Document:
+    """lock: the row is locked until the commit (two edits of the same document wait for each other)."""
+    d = db.get(m.Document, doc_id, with_for_update=lock)
     if d is None:
         raise HTTPException(404)
     return d
@@ -474,7 +475,9 @@ class DocPatch(BaseModel):
 @router.patch("/documents/{doc_id}")
 def update_document(doc_id: int, body: DocPatch, request: Request, p: Principal = Depends(ui_user),
                     db: DB = Depends(get_db)):
-    d = _get_doc(db, doc_id)
+    # locked: the tag list is replaced as a whole (deleted, then written); two edits sent close together ran side by
+    # side and the later one could be lost ([81, 82] -> [82] and then [] left [82])
+    d = _get_doc(db, doc_id, lock=True)
     _check_editable(d)
     if body.title is not None:
         d.title = body.title.strip()[:500]
@@ -1234,7 +1237,8 @@ def review_queue(include_medium: bool = False, limit: int = Query(100, ge=1, le=
                  db: DB = Depends(get_db)):
     tiers = ["low", "medium"] if include_medium else ["low"]
     rows = db.execute(text("""
-        SELECT pg.id AS page_id, d.id AS document_id, d.title, pg.tier, pg.stages, d.received_at, e.ord AS page_no
+        SELECT pg.id AS page_id, d.id AS document_id, d.title, pg.tier, pg.stages, d.received_at, e.ord AS page_no,
+               pg.thumb_key
         FROM document d
         JOIN document_version v ON v.id = d.current_version_id
         CROSS JOIN LATERAL jsonb_array_elements_text(v.page_ids) WITH ORDINALITY e(pid, ord)
@@ -1247,7 +1251,8 @@ def review_queue(include_medium: bool = False, limit: int = Query(100, ge=1, le=
         flagged = [{"stage": k, "tier": v.get("tier"), "method": v.get("method")}
                    for k, v in (r["stages"] or {}).items() if v.get("tier") in tiers]
         out.append({"page_id": r["page_id"], "document_id": r["document_id"], "title": r["title"],
-                    "tier": r["tier"], "page_no": r["page_no"], "received_at": r["received_at"], "flagged": flagged})
+                    "tier": r["tier"], "page_no": r["page_no"], "received_at": r["received_at"], "flagged": flagged,
+                    "thumb_v": render_id(r["thumb_key"])})
     return out
 
 

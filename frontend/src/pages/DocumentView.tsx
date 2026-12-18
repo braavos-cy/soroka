@@ -136,10 +136,18 @@ export default function DocumentView() {
   }, [loadDoc, loadPage])
 
   // show the change at once (the server re-indexes the whole text on every change, which takes a moment); on failure reload the real state
-  const patch = async (body: any) => {
+  // changes are sent one after another, and the document is read again after the last one: two quick tag edits
+  // went side by side (the later could be lost), and the first one's reload put a removed chip back for a moment
+  const patchChain = useRef<Promise<unknown>>(Promise.resolve())
+  const patchSeq = useRef(0)
+  const patch = (body: any) => {
     setDoc((d: any) => d && { ...d, ...(body.tag_ids ? { tags: body.tag_ids } : {}), ...(body.title != null ? { title: body.title } : {}) })
     lastDoc.current = null // what is shown is no longer the last answer: the next one is applied even if unchanged
-    try { await api(`/api/documents/${id}`, { method: 'PATCH', body }); loadDoc(); reloadStore() } catch (e: any) { toast(e.detail); loadDoc() }
+    const n = ++patchSeq.current, docId = id
+    patchChain.current = patchChain.current.then(async () => {
+      try { await api(`/api/documents/${docId}`, { method: 'PATCH', body }) } catch (e: any) { toast(e.detail) }
+      if (n === patchSeq.current) { loadDoc(); reloadStore() }
+    })
   }
   const edit = async (stage: string, value: any, reset = false) => {
     try {
@@ -285,7 +293,8 @@ function norm(s: string) { return s.toLowerCase().replace(/ё/g, 'е') }
 
 // search words as prefixes, a little shortened so that Russian endings match (договор / договора / договору)
 function stemsOf(q: string): string[] {
-  const terms = q.split(/\s+/).filter((w) => !w.startsWith('-')).flatMap((w) => w.split(/[^\p{L}\p{N}]+/u)).map(norm).filter((w) => w.length >= 2)
+  // OR / ИЛИ / | join words (backend search.py), they are not searched for: every "или" on the page was marked
+  const terms = q.split(/\s+/).filter((w) => !w.startsWith('-') && !['OR', 'ИЛИ', '|'].includes(w.toUpperCase())).flatMap((w) => w.split(/[^\p{L}\p{N}]+/u)).map(norm).filter((w) => w.length >= 2)
   return terms.map((w) => (w.length > 5 ? w.slice(0, w.length - 2) : w))
 }
 
@@ -506,6 +515,11 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
   const [structure, setStructure] = useState<any>(null)
   const [holding, setComparing] = useState(false)
   const comparing = holding || (!!original && !!page.original_url)
+  // the original is fetched once Compare is about to be used (pointer over it, pressed, focused), not with every
+  // page shown: hidden but loaded, it was most of what a phone downloaded per page (4.2 of 5 MB for a photo)
+  const [wantOriginal, setWantOriginal] = useState(false)
+  useEffect(() => setWantOriginal(false), [page.id])
+  const loadOriginal = () => setWantOriginal(true)
   const altHeld = useAltHeld()
   useEffect(() => {
     setStructure(null)
@@ -535,9 +549,9 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
   return (
     <div className="canvas-col">
     <div className={'imgwrap' + (altHeld ? ' alt-drag' : '')} style={{ transform: tf, transition: 'transform .15s' }}>
-      {/* both images stay loaded, so switching is instant (the original used to be fetched on the first press) */}
+      {/* once fetched, both images stay loaded, so switching back and forth is instant */}
       <img key={'r' + page.id} src={page.render_url} alt="" style={comparing ? { display: 'none' } : undefined} />
-      {page.original_url && <img key={'o' + page.id} src={page.original_url} alt="" style={comparing ? undefined : { display: 'none' }} />}
+      {page.original_url && (wantOriginal || comparing) && <img key={'o' + page.id} src={page.original_url} alt="" style={comparing ? undefined : { display: 'none' }} />}
       {!comparing && structure && hits.length > 0 && (
         <svg viewBox={`0 0 ${structure.width} ${structure.height}`} preserveAspectRatio="none">
           {hits.map((w: any, i: number) => <rect key={i} className="hl" x={w.box[0] - 2} y={w.box[1] - 2} width={w.box[2] + 4} height={w.box[3] + 4} rx={3} />)}
@@ -550,6 +564,7 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
     </div>
       {page.original_url && !original && (
         <button className={'compare-btn' + (comparing ? ' active' : '')} title={t('compare_hint')}
+          onPointerEnter={loadOriginal} onFocus={loadOriginal}
           onPointerDown={(e) => { e.currentTarget.setPointerCapture?.(e.pointerId); hold(true)(e) }} onPointerUp={hold(false)}
           onPointerCancel={hold(false)} onLostPointerCapture={() => setComparing(false)} onContextMenu={(e) => e.preventDefault()}
           onKeyDown={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); setComparing(true) } }}
