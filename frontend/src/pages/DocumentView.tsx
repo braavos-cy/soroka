@@ -2,10 +2,10 @@ import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useM
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { errText, procText, useT } from '../i18n'
-import { folderPath, folderTree, useStore } from '../store'
-import { FileName, FolderSelect, fmtBytes, fmtDate, PageThumb, TagAdder, TagChips, TierBadge } from '../components/Pickers'
+import { folderPath, useStore } from '../store'
+import { FileName, fmtBytes, fmtDate, PageThumb, TagAdder, TagChips, TierBadge } from '../components/Pickers'
 import { Menu, pressable, Select, useDialog } from '../components/ui'
-import { AlertTriangle, ArchiveRestore, ArrowDown, Info, ArrowLeft, ArrowUp, Check, CheckCheck, Clock, Crop, Download, Folder as FolderIcon, FolderInput, FolderX, FolderSearch, Grid3x3, History, Layers2, Loader2, MoreHorizontal, Redo2, RefreshCw, RotateCcw, RotateCw, Trash2, Undo2, ZoomIn, ZoomOut } from 'lucide-react'
+import { AlertTriangle, ArchiveRestore, ArrowDown, Info, ArrowLeft, ArrowUp, Check, CheckCheck, Clock, Crop, Download, FolderSearch, Grid3x3, History, Layers2, Loader2, MoreHorizontal, Redo2, RefreshCw, RotateCcw, RotateCw, Trash2, Undo2, ZoomIn, ZoomOut } from 'lucide-react'
 
 // the crop / mesh editors: loaded the first time one is opened
 const CropEditor = lazy(() => import('../components/PageEditors').then((m) => ({ default: m.CropEditor })))
@@ -141,8 +141,7 @@ export default function DocumentView() {
   const patchChain = useRef<Promise<unknown>>(Promise.resolve())
   const patchSeq = useRef(0)
   const patch = (body: any) => {
-    setDoc((d: any) => d && { ...d, ...(body.tag_ids ? { tags: body.tag_ids } : {}), ...(body.title != null ? { title: body.title } : {}),
-      ...(body.folder_id ? { folder_id: body.folder_id } : body.clear_folder ? { folder_id: null } : {}) })
+    setDoc((d: any) => d && { ...d, ...(body.tag_ids ? { tags: body.tag_ids } : {}), ...(body.title != null ? { title: body.title } : {}) })
     lastDoc.current = null // what is shown is no longer the last answer: the next one is applied even if unchanged
     const n = ++patchSeq.current, docId = id
     patchChain.current = patchChain.current.then(async () => {
@@ -206,14 +205,6 @@ export default function DocumentView() {
     if (k === 'trash') toTrash()
     if (k === 'purge') purge()
   }
-  // filing a document just checked, without going back to the list (it used to take: back, select, "В папку…")
-  const moveTo = (f: number | null) => {
-    if (f === (doc.folder_id ?? null)) return
-    patch(f ? { folder_id: f } : { clear_folder: true })
-    toast(t('moved_to_folder').replace('{name}', f ? folderPath(folders, f) : t('not_in_folders')))
-  }
-  const folderItems = [{ key: 'none', label: t('not_in_folders'), indent: 0, icon: <FolderX size={14} /> },
-    ...folderTree(folders).map((f) => ({ key: String(f.id), label: f.name, indent: f.depth, icon: <FolderIcon size={14} /> }))]
   const multi = doc.pages.length > 1
   // a plain-text file shows its text in the main view: no separate Text tab (a link to it opens Info)
   const plainText = page?.kind === 'text'
@@ -237,11 +228,6 @@ export default function DocumentView() {
         <div className="dh-row">
           <button className="icon" onClick={goBack} title={t('back')}><ArrowLeft size={18} /></button>
           {!locked && <button className="icon" onClick={() => showPlace()} title={t('show_in_folders') + ': ' + (doc.folder_id ? folderPath(folders, doc.folder_id) : t('no_folder'))}><FolderSearch size={16} /></button>}
-          {/* the folder it is in, as a chip that moves it (on a phone: the icon alone, the name is in Info) */}
-          {!locked && <Menu icon={<FolderInput size={15} />} className="dh-folder" align="left" searchable
-            label={doc.folder_id ? folders.find((f) => f.id === doc.folder_id)?.name : t('not_in_folders')}
-            title={t('move_to') + ' — ' + (doc.folder_id ? folderPath(folders, doc.folder_id) : t('not_in_folders'))}
-            items={folderItems} onSelect={(k) => moveTo(k === 'none' ? null : Number(k))} />}
           {/* an empty title is not saved: clearing is only to type a new one */}
           {locked ? <TitleShow title={doc.title} /> : <>
             <TitleInput title={doc.title} onSave={(v) => patch({ title: v })} />
@@ -294,7 +280,7 @@ export default function DocumentView() {
             {tabs.map((k) => <button key={k} className={shownTab === k ? 'active' : ''} onClick={() => setTab(k)}>{t(k)}</button>)}
           </div>
           {shownTab === 'pipeline' && page && !locked && <PipelinePanel page={page} edit={edit} post={post} setMode={setMode} mode={mode} setPreview={setPreview} />}
-          {shownTab === 'info' && <InfoPanel doc={doc} onFolder={locked ? undefined : moveTo} q={q} focus={focus} page={page} pageNo={(doc.pages?.length || 0) > 1 ? pageIdx + 1 : null} />}
+          {shownTab === 'info' && <InfoPanel doc={doc} q={q} focus={focus} page={page} pageNo={(doc.pages?.length || 0) > 1 ? pageIdx + 1 : null} />}
           {shownTab === 'text' && page &&<div className="page-pad"><div className="pre">{page.text ? <Marked text={page.text} q={q} scroll at={at} /> : t('no_text')}</div></div>}
         </div>
       </div>
@@ -1065,8 +1051,7 @@ function langNames(t: (k: string) => string, codes: string): string {
   return codes.split(/[,+ ]+/).filter(Boolean).map((c) => { const n = t('langname_' + c); return n === 'langname_' + c ? c : n }).join(', ')
 }
 
-function InfoPanel({ doc, onFolder, q = '', focus = '', page, pageNo = null }: { doc: any; onFolder?: (f: number | null) => void; q?: string; focus?: string; page?: any; pageNo?: number | null }) {
-  const { folders } = useStore()
+function InfoPanel({ doc, q = '', focus = '', page, pageNo = null }: { doc: any; q?: string; focus?: string; page?: any; pageNo?: number | null }) {
   const { t } = useT()
   const ev = doc.event
   // the field or message a search occurrence pointed to: marked and scrolled into view
@@ -1077,8 +1062,6 @@ function InfoPanel({ doc, onFolder, q = '', focus = '', page, pageNo = null }: {
     <div className="page-pad col" ref={box}>
       <div className="kv">
         <span>{t('source')}</span><span>{t('source_' + doc.source)}</span>
-        <span>{t('folder')}</span>{onFolder ? <span><FolderSelect allowEmpty value={doc.folder_id ?? null} onChange={onFolder} /></span>
-          : <span>{doc.folder_id ? folderPath(folders, doc.folder_id) : t('not_in_folders')}</span>}
         <span>{t('uploaded')}</span><span>{fmtDate(doc.received_at, true)}</span>
         <span>{t('modified')}</span><span>{fmtDate(doc.updated_at, true)}</span>
         <span>{t('status')}</span><span>{t(doc.status === 'rejected' ? 'status_rejected' : doc.status)}{doc.status_detail && doc.status !== 'ready' && <span className="muted small"> · {procText(t, doc.status_detail)}</span>}</span>

@@ -706,6 +706,3 @@ details.tech[open] > summary { margin-bottom: 4px; }
 .zoom-ctl { background: var(--panel); border-radius: 4px; }
 .zoom-ctl .zoom-pct { min-width: 64px; font-variant-numeric: tabular-nums; }
 @media (max-width: 640px) { .zoom-box.zoomed { height: 72dvh; } }
-/* the document's folder in its header (DocumentView): a short chip; on a phone the icon alone */
-.dh-folder .dd-val { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 640px) { .dh-folder .dd-val, .dh-folder .dd-caret { display: none; } }
