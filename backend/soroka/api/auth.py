@@ -360,7 +360,8 @@ def set_prefs(body: PrefsIn, p: Principal = Depends(ui_user), db: DB = Depends(g
 def sessions(p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     rows = db.query(m.Session).filter(m.Session.user_id == p.user.id).order_by(m.Session.last_seen_at.desc()).all()
     return [{"id": s.id[:16], "created_at": s.created_at, "last_seen_at": s.last_seen_at, "ip": s.ip,
-             "user_agent": s.user_agent, "current": p.session is not None and s.id == p.session.id} for s in rows]
+             "user_agent": s.user_agent, "family": devices.family(s.user_agent),
+             "current": p.session is not None and s.id == p.session.id} for s in rows]
 
 
 @router.delete("/sessions/{sid}")

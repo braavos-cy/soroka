@@ -167,8 +167,15 @@ export default function DocumentView() {
   const isAdmin = user.role === 'admin'
   const toTrash = () => {
     // leave at once; the server stops the processing in the background of this page change
-    api('/api/documents/bulk', { body: { ids: [doc.id], action: 'trash' } })
-      .then(() => { reloadStore(); window.dispatchEvent(new Event('soroka:reload')) }).catch((e) => toast(e.detail))
+    const docId = doc.id
+    api('/api/documents/bulk', { body: { ids: [docId], action: 'trash' } })
+      .then(() => {
+        reloadStore(); window.dispatchEvent(new Event('soroka:reload'))
+        toast(t('dropped_to_trash') + ': 1', { label: t('undo'), run: () => {
+          api('/api/documents/bulk', { body: { ids: [docId], action: 'restore' } })
+            .then(() => { reloadStore(); window.dispatchEvent(new Event('soroka:reload')) }).catch((e) => toast(e.detail))
+        } })
+      }).catch((e) => toast(e.detail))
     goBack()
   }
   const restore = async () => { try { await api('/api/documents/bulk', { body: { ids: [doc.id], action: 'restore' } }); loadDoc(); reloadStore() } catch (e: any) { toast(e.detail) } }

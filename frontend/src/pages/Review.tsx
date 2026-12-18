@@ -4,7 +4,7 @@ import { api } from '../api'
 import { plural, useT } from '../i18n'
 import { useStore } from '../store'
 import { FileName, fmtDate, TierBadge } from '../components/Pickers'
-import { pressable } from '../components/ui'
+import { pressable, useDialog } from '../components/ui'
 import { Check, FileX, PenSquare } from 'lucide-react'
 import { cropLabel, cropOptions } from '../components/cropOptions'
 
@@ -14,6 +14,7 @@ export default function ReviewPage() {
   const { t, lang } = useT()
   const { reload, toast } = useStore()
   const nav = useNavigate()
+  const dlg = useDialog()
   const [items, setItems] = useState<Item[]>([])
   const [idx, setIdx] = useState(0)
   const [medium, setMedium] = useState(false)
@@ -30,12 +31,15 @@ export default function ReviewPage() {
   const act = useCallback(async (kind: 'accept' | 'non_document' | 'open') => {
     if (!cur) return
     if (kind === 'open') return nav(`/doc/${cur.document_id}?page=${cur.page_no || 1}`)  // the page under review
+    // one press sent the page (a one-page document: the document) to Rejected, deleted there by itself after some days
+    if (kind === 'non_document' && !(await dlg.confirm({ title: t('non_document_q'), message: t('non_document_msg'), ok: t('not_document'), danger: true }))) return
     try {
       const crop = picked ? opts.find((o) => o.key === picked) : undefined
       if (kind === 'accept' && crop) await api(`/api/pages/${cur.page_id}/edit`, { body: { stage: 'crop', value: { quad: crop.quad } } })
       else if (kind === 'accept') await api(`/api/pages/${cur.page_id}/review`, { body: { action: 'accept' } })
       if (kind === 'non_document') await api(`/api/pages/${cur.page_id}/edit`, { body: { stage: 'acceptance', value: { value: 'non_document' } } })
       setItems((xs) => xs.filter((x) => x.page_id !== cur.page_id))
+      if (kind === 'non_document') toast(t('marked_non_document'))
       reload()
     } catch (e: any) { toast(e.detail) }
   }, [cur, picked, detail])

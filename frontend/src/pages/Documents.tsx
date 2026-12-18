@@ -272,7 +272,7 @@ function dragOutFile(docs: DocSummary[]): string | null {
 
 export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 'trash' }) {
   const { t, lang } = useT()
-  const { folders, user, reload, toast } = useStore()
+  const { folders, user, reload, toast, tagById } = useStore()
   const dlg = useDialog()
   const [params, setParams] = useSearchParams()
   const nav = useNavigate()
@@ -415,11 +415,26 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const bulk = async (action: string, extra: any = {}) => {
     // folders sent to the trash are deleted (only their documents can be restored): asked first, as in the sidebar
     if (action === 'trash' && fSel.size && !(await dlg.confirm({ title: t('to_trash') + '?', message: t('confirm_trash_folders'), ok: t('to_trash'), danger: true }))) return
+    const ids = [...sel], fids = [...fSel]
     try {
-      await api('/api/documents/bulk', { body: { ids: [...sel], folder_ids: [...fSel], action, ...extra } })
+      await api('/api/documents/bulk', { body: { ids, folder_ids: fids, action, ...extra } })
       setSel(new Set()); setFSel(new Set()); load(); reload()
+      bulkDone(action, ids, fids, extra)
     } catch (e: any) { toast(e.detail) }
   }
+  /** What a selection action did, said once it is done: a trashed document just vanished, and a move within "All
+   *  documents" changed nothing to see. Trashing documents can be undone from the message (their folders cannot:
+   *  a folder sent to the trash is deleted). */
+  const bulkDone = (action: string, ids: number[], fids: number[], extra: any) => {
+    const n = `: ${ids.length + fids.length}`
+    if (action === 'trash') toast(t('dropped_to_trash') + n, fids.length ? undefined : { label: t('undo'), run: () => restoreIds(ids) })
+    else if (action === 'move') toast(t('moved_to_folder').replace('{name}', extra.folder_id ? folderPath(folders, extra.folder_id) : t('not_in_folders')) + n)
+    else if (action === 'tag_add' || action === 'tag_remove') toast(t(action === 'tag_add' ? 'tag_added_to' : 'tag_removed_from').replace('{name}', tagById.get(extra.tag_ids?.[0])?.name || '') + n)
+    else if (action === 'reprocess') toast(t('reprocess_started') + n)
+    else if (action === 'restore') toast(t('restored') + n)
+  }
+  const restoreIds = (ids: number[]) => api('/api/documents/bulk', { body: { ids, action: 'restore' } })
+    .then(() => { toast(t('restored') + `: ${ids.length}`); load(); reload(); window.dispatchEvent(new Event('soroka:reload')) }).catch((e) => toast(e.detail))
   const rescue = async (id: number) => { try { await api(`/api/documents/${id}/rescue`, { method: 'POST' }); load(); reload() } catch (e: any) { toast(e.detail) } }
   /** Rejected: every selected document saved as a document, in one request (processed pages are not run again) */
   const rescueSelected = () => bulk('rescue')

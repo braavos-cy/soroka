@@ -3,8 +3,8 @@ import { api } from '../api'
 import { errText, useT } from '../i18n'
 import { passwordRules } from '../password'
 import { QR } from '../components/Reauth'
-import { TextInput } from '../components/ui'
-import { Bird, Check, Circle, Eye, EyeOff, X } from 'lucide-react'
+import { copyText, TextInput } from '../components/ui'
+import { Bird, Check, Circle, Copy, Download, ExternalLink, Eye, EyeOff, X } from 'lucide-react'
 
 export default function Login({ step, onDone }: { step: string; onDone: () => void }) {
   const { t, lang, setLang } = useT()
@@ -69,8 +69,7 @@ export default function Login({ step, onDone }: { step: string; onDone: () => vo
           <form onSubmit={doEnable} className="col">
             <h3>{t('setup_2fa')}</h3>
             <div className="muted small">{t('setup_2fa_text')}</div>
-            {setup && <div style={{ textAlign: 'center' }}><QR value={setup.uri} /></div>}
-            {setup && <div className="small muted">{t('secret_key')}: <code>{setup.secret}</code></div>}
+            {setup && <TotpSetup setup={setup} />}
             <label>{t('totp_code')}</label>
             <TextInput value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" />
             <RememberDevice value={remember} onChange={setRemember} />
@@ -95,14 +94,53 @@ function RememberDevice({ value, onChange }: { value: boolean; onChange: (v: boo
   )
 }
 
+/** The new authenticator: its QR code (to scan with another device), a link that opens the authenticator app on this
+ *  one, and the key to copy. Set up on a phone, the QR code is on the very phone that has to scan it: the link and
+ *  the copy button are the way there (otpauth:// opens Google Authenticator, Aegis, 2FAS ...). */
+export function TotpSetup({ setup }: { setup: { secret: string; uri: string } }) {
+  const { t } = useT()
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="col totp-setup">
+      <div style={{ textAlign: 'center' }}><QR value={setup.uri} /></div>
+      <a className="btn-like totp-open" href={setup.uri}><ExternalLink size={15} /> {t('open_authenticator')}</a>
+      <div className="small muted">{t('secret_key')}:</div>
+      <div className="row secret-row">
+        <code>{setup.secret}</code>
+        <button type="button" onClick={async () => setCopied(await copyText(setup.secret))}>{copied ? <Check size={15} /> : <Copy size={15} />} {copied ? t('copied') : t('copy')}</button>
+      </div>
+    </div>
+  )
+}
+
 export function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void }) {
   const { t } = useT()
+  // the codes are shown only now: "Continue" waits until they were copied, downloaded or said to be saved
+  const [kept, setKept] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const text = codes.join('\n') + '\n'
+  const download = () => {
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }))
+    a.download = 'soroka-recovery-codes.txt'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+    setKept(true)
+  }
   return (
     <div className="col">
       <h3>{t('recovery_codes')}</h3>
       <div className="muted small">{t('recovery_codes_text')}</div>
       <div className="codes">{codes.map((c) => <span key={c}>{c}</span>)}</div>
-      <button className="primary" onClick={onDone}>{t('continue')}</button>
+      <div className="row">
+        <button type="button" onClick={async () => { const ok = await copyText(text); setCopied(ok); if (ok) setKept(true) }}>{copied ? <Check size={15} /> : <Copy size={15} />} {copied ? t('copied') : t('copy')}</button>
+        <button type="button" onClick={download}><Download size={15} /> {t('download_txt')}</button>
+      </div>
+      <label className="inline toggle-row">
+        <input type="checkbox" checked={kept} onChange={(e) => setKept(e.target.checked)} />
+        <span>{t('codes_saved')}</span>
+      </label>
+      <button className="primary" disabled={!kept} onClick={onDone}>{t('continue')}</button>
     </div>
   )
 }

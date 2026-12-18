@@ -10,7 +10,7 @@ const en = {
   login: 'Log in', email: 'Email', password: 'Password', totp_code: 'Code from authenticator app',
   recovery_code: 'Recovery code', use_recovery: 'Use a recovery code', verify: 'Verify',
   remember_device: 'Remember this browser', setup_2fa: 'Set up two-factor authentication',
-  setup_2fa_text: 'Two-factor authentication is required. Scan this QR code with an authenticator app (e.g. Aegis, FreeOTP, Google Authenticator), then enter the 6-digit code.',
+  setup_2fa_text: 'Two-factor authentication is required. Scan this QR code with an authenticator app (e.g. Aegis, FreeOTP, Google Authenticator); on a phone, press «Open in the authenticator app» or copy the key into it. Then enter the 6-digit code.',
   secret_key: 'Secret key', recovery_codes: 'Recovery codes', recovery_codes_text: 'Store these one-time codes somewhere safe. Each can be used once if you lose your phone.',
   continue: 'Continue', change_password: 'Change password', current_password: 'Current password', new_password: 'New password',
   must_change_password: 'Please set a new password before continuing.', reauth_title: 'Confirm it is you', reauth_text: 'This action needs your password (and 2FA code).',
@@ -167,6 +167,9 @@ const en = {
   searching: 'Searching…',
   up_more: '+ {n} more uploads waiting',
   err_failed: 'That did not work. Please try again.', err_offline: 'No connection to the server. Check your internet connection and try again.', err_server_unavailable: 'The server is not available right now (it may be updating). Try again in a minute.', err_server_error: 'Something went wrong on the server. Please try again in a moment.', err_not_found: 'Not found: it may have been deleted.', err_too_large: 'The request is too large.', err_too_many_requests: 'Too many requests: wait a moment and try again.', err_forbidden: 'You are not allowed to do that.', err_not_authenticated: 'You have been signed out: sign in again.', err_request_failed: 'The server did not accept the request. Reload the page and try again.', doc_not_found: 'Document not found: it may have been deleted for good.', back_to_documents: 'Back to documents', try_again: 'Try again',
+  open_authenticator: 'Open in the authenticator app', copy: 'Copy', copied: 'Copied', download_txt: 'Download .txt', codes_saved: 'I have saved the codes', two_factor_off: 'off', regenerate_codes_q: 'Create new recovery codes?', regenerate_codes_msg: 'Your current recovery codes will stop working. Save the new ones right away.', revoke_token_q: 'Revoke the token «{name}»?', revoke_token_msg: 'Whatever uses it (the browser extension, a script) stops working until it gets a new token.',
+  merge_q: 'Merge «{a}» into «{b}»?', merge_msg: 'Documents tagged «{a}»: {n}. They all get «{b}», and «{a}» is deleted. This cannot be undone.', merge: 'Merge',
+  moved_to_folder: 'Moved to «{name}»', tag_added_to: 'Tag «{name}» added', tag_removed_from: 'Tag «{name}» removed', reprocess_started: 'Sent to be processed again', restored: 'Restored', non_document_q: 'Not a document?', non_document_msg: 'The page is marked and no longer processed. A one-page document goes to Rejected, where it can be rescued until it is deleted after the retention period.', marked_non_document: 'Marked as not a document',
 }
 type Key = keyof typeof en
 
@@ -180,7 +183,7 @@ const ru: Partial<Record<Key, string>> = {
   login: 'Войти', email: 'Email', password: 'Пароль', totp_code: 'Код из приложения-аутентификатора',
   recovery_code: 'Код восстановления', use_recovery: 'Использовать код восстановления', verify: 'Проверить',
   remember_device: 'Запомнить этот браузер', setup_2fa: 'Настройка двухфакторной аутентификации',
-  setup_2fa_text: 'Двухфакторная аутентификация обязательна. Отсканируйте QR-код приложением-аутентификатором (например, Aegis, FreeOTP, Google Authenticator) и введите 6-значный код.',
+  setup_2fa_text: 'Двухфакторная аутентификация обязательна. Отсканируйте QR-код приложением-аутентификатором (например, Aegis, FreeOTP, Google Authenticator); на телефоне нажмите «Открыть в приложении-аутентификаторе» или скопируйте ключ в приложение. Затем введите 6-значный код.',
   secret_key: 'Секретный ключ', recovery_codes: 'Коды восстановления', recovery_codes_text: 'Сохраните эти одноразовые коды в надёжном месте. Каждый можно использовать один раз, если вы потеряете телефон.',
   continue: 'Продолжить', change_password: 'Сменить пароль', current_password: 'Текущий пароль', new_password: 'Новый пароль',
   must_change_password: 'Пожалуйста, задайте новый пароль.', reauth_title: 'Подтвердите, что это вы', reauth_text: 'Для этого действия нужен пароль (и код 2FA).',
@@ -335,6 +338,9 @@ const ru: Partial<Record<Key, string>> = {
   searching: 'Ищем…',
   up_more: 'и ещё {n} в очереди на загрузку',
   err_failed: 'Не получилось. Попробуйте ещё раз.', err_offline: 'Нет связи с сервером. Проверьте интернет и попробуйте ещё раз.', err_server_unavailable: 'Сервер сейчас недоступен (возможно, обновляется). Попробуйте через минуту.', err_server_error: 'Ошибка на сервере. Попробуйте ещё раз чуть позже.', err_not_found: 'Не найдено: возможно, это уже удалили.', err_too_large: 'Слишком большой запрос.', err_too_many_requests: 'Слишком много запросов: подождите немного и попробуйте снова.', err_forbidden: 'Нет прав на это действие.', err_not_authenticated: 'Вы вышли из системы: войдите снова.', err_request_failed: 'Сервер не принял запрос. Обновите страницу и попробуйте ещё раз.', doc_not_found: 'Документ не найден: возможно, его удалили навсегда.', back_to_documents: 'К документам', try_again: 'Попробовать ещё раз',
+  open_authenticator: 'Открыть в приложении-аутентификаторе', copy: 'Скопировать', copied: 'Скопировано', download_txt: 'Скачать .txt', codes_saved: 'Я сохранил(а) коды', two_factor_off: 'выключена', regenerate_codes_q: 'Создать новые коды восстановления?', regenerate_codes_msg: 'Нынешние коды перестанут работать. Сразу сохраните новые.', revoke_token_q: 'Отозвать токен «{name}»?', revoke_token_msg: 'То, что им пользуется (расширение браузера, скрипт), перестанет работать, пока не получит новый токен.',
+  merge_q: 'Объединить «{a}» с «{b}»?', merge_msg: 'Документов с тегом «{a}»: {n}. Все они получат тег «{b}», а тег «{a}» будет удалён. Отменить это нельзя.', merge: 'Объединить',
+  moved_to_folder: 'Перемещено в «{name}»', tag_added_to: 'Тег «{name}» добавлен', tag_removed_from: 'Тег «{name}» убран', reprocess_started: 'Отправлено на повторную обработку', restored: 'Восстановлено', non_document_q: 'Это не документ?', non_document_msg: 'Страница будет помечена и больше не обрабатывается. Документ из одной страницы уйдёт в «Отклонённые»: оттуда его можно вернуть, пока он не удалится сам по истечении срока хранения.', marked_non_document: 'Отмечено: не документ',
 }
 
 export type Lang = 'ru' | 'en'

@@ -283,7 +283,13 @@ function TagManager({ onClose }: { onClose: () => void }) {
   const { tags, reload, toast, tagMaxLen } = useStore()
   const dlg = useDialog()
   const upd = async (tg: Tag, body: any) => { try { await api(`/api/tags/${tg.id}`, { method: 'PATCH', body }); reload() } catch (e: any) { toast(e.detail) } }
-  const merge = async (tg: Tag, target: number) => { try { await api('/api/tags/merge', { body: { source_ids: [tg.id], target_id: target } }); reload() } catch (e: any) { toast(e.detail) } }
+  // cannot be undone (the tag is gone, its documents carry the other one): asked first, a wrong pick in the list was easy
+  const merge = async (tg: Tag, target: number) => {
+    const into = tags.find((x) => x.id === target)
+    if (!into || !(await dlg.confirm({ title: t('merge_q').replace('{a}', tg.name).replace('{b}', into.name),
+      message: t('merge_msg').replace(/\{a\}/g, tg.name).replace('{b}', into.name).replace('{n}', String(tg.count)), ok: t('merge'), danger: true }))) return
+    try { await api('/api/tags/merge', { body: { source_ids: [tg.id], target_id: target } }); reload() } catch (e: any) { toast(e.detail) }
+  }
   const del = async (tg: Tag) => {
     if (await dlg.confirm({ title: t('delete_tag_title').replace('{name}', tg.name), ok: t('delete'), danger: true })) {
       try { await api(`/api/tags/${tg.id}`, { method: 'DELETE' }); reload() } catch (e: any) { toast(e.detail) }

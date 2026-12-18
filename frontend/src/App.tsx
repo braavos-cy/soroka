@@ -76,7 +76,11 @@ function Shell({ onLogout }: { onLogout: () => void }) {
       if (folders.length && !(await dlg.confirm({ title: t('to_trash') + '?', message: t('confirm_trash_folders'), ok: t('to_trash'), danger: true }))) return
       try {
         await api('/api/documents/bulk', { body: { ids, folder_ids: folders, action: 'trash' } })
-        toast(`${t('dropped_to_trash')}: ${ids.length + folders.length}`)
+        // documents can be taken back from the message; folders cannot (a folder sent to the trash is deleted)
+        toast(`${t('dropped_to_trash')}: ${ids.length + folders.length}`, folders.length ? undefined : { label: t('undo'), run: () => {
+          api('/api/documents/bulk', { body: { ids, action: 'restore' } })
+            .then(() => { reloadStore(); window.dispatchEvent(new Event('soroka:reload')) }).catch((err: any) => toast(err.detail))
+        } })
         reloadStore(); window.dispatchEvent(new Event('soroka:reload'))
       } catch (err: any) { toast(err.detail) }
     },

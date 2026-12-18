@@ -650,3 +650,13 @@ td.nowrap { white-space: nowrap; }
 .list-dimmed [data-doc-id] { opacity: .45; pointer-events: none; transition: opacity .15s .1s; }
 /* the rest of a large upload queue, after the first cards (Documents.tsx UP_SHOWN) */
 .up-more { display: flex; align-items: center; justify-content: center; text-align: center; padding: 12px; border: 1px dashed var(--border); border-radius: 8px; }
+/* setting up 2FA: the key on its own line with a copy button (phones: the QR code is on the phone itself) */
+.totp-setup { gap: 8px; }
+.totp-setup .totp-open { align-self: center; }
+.secret-row { flex-wrap: wrap; gap: 8px; }
+.secret-row code { word-break: break-all; font-size: 13px; background: var(--panel2); padding: 4px 6px; border-radius: 4px; }
+.login-wrap input[type=checkbox] { width: auto; }
+/* a message with an action (Undo after moving to the trash) */
+.toast { display: flex; align-items: center; gap: 14px; }
+.toast-act { background: none; border: none; color: var(--accent-weak); font-weight: 600; padding: 2px 4px; text-transform: none; }
+.toast-act:hover:not(:disabled) { text-decoration: underline; }

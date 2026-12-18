@@ -15,8 +15,10 @@ type Store = {
   unfiledTotal: number // documents in no folder ("Not in folders")
   reload: () => void
   updateUser: (patch: Partial<User>) => void
-  toast: (msg: string) => void
+  /** a short message at the bottom; `action`: a button in it (Undo), the message then stays longer */
+  toast: (msg: string, action?: ToastAction) => void
 }
+export type ToastAction = { label: string; run: () => void }
 
 // while the processing queues are busy, other open pages are told to reload at most this often
 const BUSY_RELOAD_MS = 20000
@@ -30,7 +32,7 @@ export function StoreProvider({ user: initialUser, children }: { user: User; chi
   const [folders, setFolders] = useState<Folder[]>([])
   const [tags, setTags] = useState<Tag[]>([])
   const [reviewCount, setReviewCount] = useState(0)
-  const [msg, setMsg] = useState<string | null>(null)
+  const [msg, setMsg] = useState<{ text: string; action?: ToastAction } | null>(null)
   const { t } = useT()
   const [rejectedNew, setRejectedNew] = useState(0)
   const [tagMaxLen, setTagMaxLen] = useState(40)
@@ -80,10 +82,10 @@ export function StoreProvider({ user: initialUser, children }: { user: User; chi
   useEffect(() => { if (loc.pathname === '/rejected') poll() }, [loc.pathname])
   // a new message restarts the timer (the previous message's timer used to hide it early)
   const toastTimer = useRef<number>()
-  const toast = useCallback((m: string) => {
-    setMsg(m || 'failed') // an error without a message of its own (a script error) still says something went wrong
+  const toast = useCallback((m: string, action?: ToastAction) => {
+    setMsg({ text: m || 'failed', action }) // an error without a message of its own (a script error) still says something went wrong
     window.clearTimeout(toastTimer.current)
-    toastTimer.current = window.setTimeout(() => setMsg(null), 3500)
+    toastTimer.current = window.setTimeout(() => setMsg(null), action ? 8000 : 3500)
   }, [])
   const tagById = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
   // the same object while nothing in it changed: a navigation or a toast no longer redraws every component using the store
@@ -92,7 +94,8 @@ export function StoreProvider({ user: initialUser, children }: { user: User; chi
   return (
     <StoreCtx.Provider value={value}>
       {children}
-      {msg && <div className="toast">{errText(t, msg)}</div>}
+      {msg && <div className="toast" role="status">{errText(t, msg.text)}
+        {msg.action && <button className="toast-act" onClick={() => { setMsg(null); msg.action!.run() }}>{msg.action.label}</button>}</div>}
     </StoreCtx.Provider>
   )
 }

@@ -4,8 +4,8 @@ import { LogOut, Settings } from 'lucide-react'
 import { api } from '../api'
 import { useT } from '../i18n'
 import { useStore } from '../store'
-import { ChangePassword, RecoveryCodes } from './Login'
-import { Modal, QR } from '../components/Reauth'
+import { ChangePassword, RecoveryCodes, TotpSetup } from './Login'
+import { Modal } from '../components/Reauth'
 import { TextInput, useDialog } from '../components/ui'
 import { fmtDate } from '../components/Pickers'
 
@@ -34,6 +34,15 @@ export default function AccountPage() {
       const r = await api('/api/auth/tokens', { body: { name, scopes: ['ingest'] } })
       setNewToken(r.token); load()
     } catch (e: any) { toast(e.detail) }
+  }
+  // new codes make the old ones (printed, saved) stop working: asked first
+  const newCodes = async () => {
+    if (!(await dlg.confirm({ title: t('regenerate_codes_q'), message: t('regenerate_codes_msg'), ok: t('regenerate_codes'), danger: true }))) return
+    try { setCodes((await api('/api/auth/recovery-codes', { method: 'POST' })).recovery_codes) } catch (e: any) { toast(e.detail) }
+  }
+  const revokeToken = async (tk: any) => {
+    if (!(await dlg.confirm({ title: t('revoke_token_q').replace('{name}', tk.name), message: t('revoke_token_msg'), ok: t('revoke'), danger: true }))) return
+    revoke(`/api/auth/tokens/${tk.id}`)
   }
   const startSetup = async () => { try { setSetup(await api('/api/auth/totp/setup', { method: 'POST' })) } catch (e: any) { toast(e.detail) } }
   const finishSetup = async () => { try { const r = await api('/api/auth/totp/enable', { body: { code } }); setSetup(null); setCode(''); setCodes(r.recovery_codes); load() } catch (e: any) { toast(e.detail) } }
@@ -73,12 +82,11 @@ export default function AccountPage() {
             <ChangePassword email={user.email} onDone={() => toast(t('saved'))} />
           </div>
           <div className="card col acc-2fa">
-            <h3>{t('two_factor')}: {user.totp_enabled ? t('enabled') : '—'}</h3>
+            <h3>{t('two_factor')}: {user.totp_enabled ? t('enabled') : t('two_factor_off')}</h3>
             <div className="row">
               <button onClick={startSetup}>{t('reconfigure_2fa')}</button>
-              <button onClick={async () => { try { setCodes((await api('/api/auth/recovery-codes', { method: 'POST' })).recovery_codes) } catch (e: any) { toast(e.detail) } }}>{t('regenerate_codes')}</button>
+              <button onClick={newCodes}>{t('regenerate_codes')}</button>
             </div>
-            <div className="small muted">WebAuthn / passkeys: phase 2</div>
           </div>
           <div className="card acc-tokens">
             <div className="row"><h3 style={{ margin: 0 }}>{t('api_tokens')}</h3><span className="spacer" /><button onClick={createToken}>{t('create_token')}</button></div>
@@ -86,7 +94,7 @@ export default function AccountPage() {
             <table className="list"><tbody>
               {tokens.map((tk) => (
                 <tr key={tk.id} style={{ opacity: tk.revoked_at ? 0.4 : 1 }}><td>{tk.name}<div className="small muted">{tk.prefix}… · {tk.scopes.join(',')} · {fmtDate(tk.last_used_at, true)}</div></td>
-                  <td>{!tk.revoked_at && <button className="link" onClick={() => revoke(`/api/auth/tokens/${tk.id}`)}>{t('revoke')}</button>}</td></tr>
+                  <td>{!tk.revoked_at && <button className="link" onClick={() => revokeToken(tk)}>{t('revoke')}</button>}</td></tr>
               ))}
             </tbody></table>
           </div>
@@ -94,7 +102,8 @@ export default function AccountPage() {
             <h3>{t('sessions')}</h3>
             <table className="list"><tbody>
               {sessions.map((s) => (
-                <tr key={s.id}><td className="small">{s.user_agent.slice(0, 60)}<div className="muted">{s.ip} · {fmtDate(s.last_seen_at, true)}</div></td>
+                <tr key={s.id}><td className="small" title={s.user_agent}>{s.family && !s.family.startsWith('other') ? s.family : (s.user_agent || '—').slice(0, 60)}
+                  <div className="muted">{[s.ip, fmtDate(s.last_seen_at, true)].filter(Boolean).join(' · ')}</div></td>
                   <td>{s.current ? <span className="chip">{t('current')}</span> : <button className="link" onClick={() => revoke(`/api/auth/sessions/${s.id}`)}>{t('revoke')}</button>}</td></tr>
               ))}
             </tbody></table>
@@ -105,7 +114,7 @@ export default function AccountPage() {
             <table className="list"><tbody>
               {devices.map((d) => (
                 <tr key={d.id}><td className="small" title={d.user_agent}>{d.family}{d.current && <> <span className="chip">{t('current')}</span></>}
-                  <div className="muted">{d.ip} · {fmtDate(d.last_login_at, true)} · {t('trusted_until')} {fmtDate(d.trusted_until)}</div></td>
+                  <div className="muted">{[d.ip, fmtDate(d.last_login_at, true), `${t('trusted_until')} ${fmtDate(d.trusted_until)}`].filter(Boolean).join(' · ')}</div></td>
                   <td><button className="link" onClick={() => revoke(`/api/auth/devices/${d.id}`)}>{t('forget')}</button></td></tr>
               ))}
             </tbody></table>
@@ -115,8 +124,7 @@ export default function AccountPage() {
       {setup && (
         <Modal onClose={() => setSetup(null)}>
           <h2>{t('setup_2fa')}</h2>
-          <div style={{ textAlign: 'center' }}><QR value={setup.uri} /></div>
-          <div className="small muted">{t('secret_key')}: <code>{setup.secret}</code></div>
+          <TotpSetup setup={setup} />
           <label>{t('totp_code')}</label>
           <TextInput value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" />
           <div className="row" style={{ marginTop: 12 }}><span className="spacer" /><button className="primary" onClick={finishSetup}>{t('verify')}</button></div>

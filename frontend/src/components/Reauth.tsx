@@ -38,12 +38,24 @@ export function ReauthModal() {
   )
 }
 
+// the dialogs open now, the last opened last: Esc closes only that one. Each one closed on the same Esc, so a delete
+// confirmation took the Tag manager under it along (and an upload dialog with its own question)
+const openModals: object[] = []
+
 export function Modal({ children, onClose, wide, small }: { children: React.ReactNode; onClose: () => void; wide?: boolean; small?: boolean }) {
+  const close = useRef(onClose)
+  close.current = onClose
   useEffect(() => {
-    const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const me = {}
+    openModals.push(me)
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || openModals[openModals.length - 1] !== me) return
+      e.preventDefault()
+      close.current()
+    }
     window.addEventListener('keydown', h)
-    return () => window.removeEventListener('keydown', h)
-  }, [onClose])
+    return () => { window.removeEventListener('keydown', h); openModals.splice(openModals.indexOf(me), 1) }
+  }, [])
   return (
     <div className="modal-bg" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={'modal' + (wide ? ' wide' : '') + (small ? ' small' : '')} role="dialog" aria-modal="true">{children}</div>
