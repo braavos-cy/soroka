@@ -750,7 +750,7 @@ function PipelinePanel({ page, edit, post, setMode, mode, setPreview }: any) {
             {open === s && (
               <div className="stage-b">
                 <Why lines={[...stageWhy(t, s, d), ...(cons ? stageWhy(t, 'consistency', cons) : [])]} />
-                <Why skip lines={skipWhy(t, s, d, !!manual)} />
+                <Why skip lines={skipWhy(t, s, d, !!manual, st.crop?.info?.page_mask?.reason === 'scan')} />
                 {isImage && <StageEditor stage={s} page={page} rec={rec} edit={edit} setMode={setMode} mode={mode} setPreview={setPreview} />}
                 {cons && <div className="row small"><span className="muted">{t('stage_consistency')}</span><StageBadge tier={cons.tier} /></div>}
                 <TechDetails method={d.method} info={d.info} more={cons ? [{ method: cons.method, info: cons.info }] : []} />
@@ -988,7 +988,8 @@ function stageWhy(t: (k: string) => string, s: string, d: any): string[] {
 }
 
 /** Why a step was skipped (keys skip_*); `manual` = the step's recipe was set by hand. */
-function skipWhy(t: (k: string) => string, s: string, d: any, manual: boolean): string[] {
+/** `scan`: the page is a scan (the crop step found the page fills the frame). */
+function skipWhy(t: (k: string) => string, s: string, d: any, manual: boolean, scan = false): string[] {
   // a page whose text came from the file: OCR read only its pictures (says so, so the checkmark is not taken for
   // the whole page having been recognised)
   if (s === 'ocr' && d?.status === 'done' && d.method === 'pdf_text_layer+image_ocr') {
@@ -1003,10 +1004,12 @@ function skipWhy(t: (k: string) => string, s: string, d: any, manual: boolean): 
   if (i.reason === 'plain_text_file') return [t('skip_plain_text')]
   if (s === 'layout' && i.reason === 'phase2') return [t('skip_layout_pdf')]
   if (s === 'dewarp') {
-    const out = [t(manual ? 'skip_dewarp_manual' : 'skip_dewarp_auto')]
-    // the curvature is still measured when flattening is off
-    if (d.tier && d.tier !== 'high') out.push(t('skip_dewarp_curved'))
-    return out
+    // the curvature is still measured when flattening is off. Not heeded on a scan: a scanned page is flat, and
+    // handwriting across a form's dotted lines read as curved lines
+    const curved = !scan && d.tier && d.tier !== 'high'
+    if (manual) return curved ? [t('skip_dewarp_manual'), t('skip_dewarp_curved')] : [t('skip_dewarp_manual')]
+    if (scan) return [t('skip_dewarp_scan')]
+    return [t(curved ? 'skip_dewarp_auto_curved' : 'skip_dewarp_auto')]
   }
   return []
 }
@@ -1045,7 +1048,7 @@ function AutoStages({ page, pageNo }: { page: any; pageNo: number | null }) {
             {open === s && (
               <div className="stage-b">
                 <Why lines={stageWhy(t, s, d)} />
-                <Why skip lines={skipWhy(t, s, d, false)} />
+                <Why skip lines={skipWhy(t, s, d, false, st.crop?.info?.page_mask?.reason === 'scan')} />
                 <TechDetails method={d.method} info={d.info} />
               </div>
             )}

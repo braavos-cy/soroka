@@ -618,6 +618,11 @@ def _record_flatten(run: PageRun, flat: np.ndarray) -> None:
     curv = C.text_line_curvature(flat)
     tier = "high" if curv < 0.15 else ("medium" if curv < 0.3 else "low")
     on = bool(d["model"] or d["shading"] or d["mesh_edited"])
+    # a scan left as it is: the page is flat. The curvature is still noted, but not judged: handwriting across a
+    # form's dotted lines measured as curved text lines, and the step said "try turning flattening on"
+    scan = ((run.stages.get("crop", {}).get("info") or {}).get("page_mask") or {}).get("reason") == "scan"
+    if scan and not on:
+        tier = "high"
     run.record("dewarp", "done" if on else "skipped", tier,
                ("manual" if d["manual"] else "syntheticdoc") if on else "none", curvature=curv,
                model=d["model"], shading=d["shading"], mesh_edited=d["mesh_edited"])
