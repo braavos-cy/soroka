@@ -366,9 +366,11 @@ button.danger-fill { background: var(--bad); border-color: var(--bad); color: #f
   -webkit-mask-image: linear-gradient(to right, var(--fl), #000 36px, #000 calc(100% - 36px), var(--fr)); mask-image: linear-gradient(to right, var(--fl), #000 36px, #000 calc(100% - 36px), var(--fr)); }
 .chips-line.scrolling::-webkit-scrollbar { display: none; }
 .chips-line.more-l { --fl: transparent; } .chips-line.more-r { --fr: transparent; }
-/* cards: body fills the card so the tag line sits at the bottom */
-.doc-card .body { flex: 1; }
-.doc-card .card-tags { margin-top: auto; padding-top: 4px; min-width: 0; }
+/* cards: the tags lie over the bottom of the picture, see-through; the body below holds only the name and pages */
+.doc-card .body { flex: 1; padding: 5px 10px; justify-content: center; }
+.doc-card .card-tags { position: absolute; z-index: 1; left: 6px; right: 6px; bottom: 6px; min-width: 0; color: var(--text); }
+.doc-card .card-tags .chip { background: color-mix(in srgb, var(--panel) 55%, transparent); border-color: color-mix(in srgb, var(--border) 50%, transparent);
+  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
 
 /* thin, low-contrast scrollbars everywhere */
 * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 35%, transparent) transparent; }

@@ -46,12 +46,14 @@ function docDrag(_view: string, d: DocSummary, acts: CardActs) {
   return { draggable: true, onDragStart: (e: React.DragEvent) => acts.dragStart(e, d) }
 }
 
-/** A card's tag line, below its name. Always there, also without tags (an invisible chip holds its height): the name
- *  and its counts stay in the same place on every card, tagged or not. */
+/** A card's tag line, over the bottom of its picture (nothing when there are no tags). */
 function CardTags({ ids }: { ids: number[] }) {
-  return <div className="card-tags">{ids.length > 0 ? <TagChips ids={ids} singleLine />
-    : <span className="chip" aria-hidden style={{ visibility: 'hidden' }}>&nbsp;</span>}</div>
+  return ids.length > 0 ? <div className="card-tags"><TagChips ids={ids} singleLine /></div> : null
 }
+
+const BADGE_STATES = ['queued', 'processing', 'stopped', 'excluded', 'error', 'infected', 'rejected']
+/** Whether a card shows its badge: "check" / "review" and the processing states; OK (and no tier yet) shows nothing. */
+const cardBadge = (d: DocSummary) => d.needs_review || BADGE_STATES.includes(d.status) || (!!d.tier && d.tier !== 'high')
 
 /** A document in the grid (and in search results). Memoized: redrawn only when its document or selection changes. */
 const DocCard = memo(function DocCard({ d, selected, view, acts }: { d: DocSummary; selected: boolean; view: string; acts: CardActs }) {
@@ -59,8 +61,12 @@ const DocCard = memo(function DocCard({ d, selected, view, acts }: { d: DocSumma
   return (
     <div data-doc-id={d.id} className={'doc-card' + (selected ? ' sel' : '')} onClick={() => acts.click(d)} {...pressable(() => acts.click(d))} {...docDrag(view, d, acts)}>
       <input type="checkbox" className="chk" checked={selected} onClick={(e) => e.stopPropagation()} onChange={() => acts.toggle(d.id)} />
-      <span className="tierdot"><TierBadge tier={d.needs_review ? 'low' : d.tier} status={d.status} /></span>
-      <div className="thumb"><PageThumb pageId={d.first_page_id} v={d.thumb_v} status={d.status} original={d.status === 'rejected'} /></div>
+      {/* OK says nothing: only "check" / "review" and the processing states are shown */}
+      {cardBadge(d) && <span className="tierdot"><TierBadge tier={d.needs_review ? 'low' : d.tier} status={d.status} /></span>}
+      <div className="thumb">
+        <PageThumb pageId={d.first_page_id} v={d.thumb_v} status={d.status} original={d.status === 'rejected'} />
+        {view === 'active' && <CardTags ids={d.tags} />}
+      </div>
       <div className="body">
         <div className="card-title">
           <FileName name={d.title} className="t" />
@@ -68,7 +74,6 @@ const DocCard = memo(function DocCard({ d, selected, view, acts }: { d: DocSumma
         </div>
         {view === 'rejected' && <button title={t('rescue')} onClick={(e) => { e.stopPropagation(); acts.rescue(d.id) }}>{t('rescue_short')}</button>}
         {view === 'trash' && <button onClick={(e) => { e.stopPropagation(); acts.restore(d.id) }}>{t('restore')}</button>}
-        {view === 'active' && <CardTags ids={d.tags} />}
       </div>
     </div>
   )
@@ -135,10 +140,10 @@ const FolderCard = memo(function FolderCard({ f, kids, selected, over, acts }: F
             <path className="flap-top" d="M2 10h20" />
           </g>
         </svg>
+        <CardTags ids={f.tags} />
       </div>
       <div className="body">
         <div className="card-title"><span className="t">{f.name}</span><FolderCounts f={f} kids={kids} /></div>
-        <CardTags ids={f.tags} />
       </div>
     </div>
   )
@@ -238,7 +243,6 @@ const UploadCard = memo(function UploadCard(p: UpProps) {
       </div>
       <div className="body">
         <div className="card-title"><FileName name={u.name} className="t" /></div>
-        <CardTags ids={[]} />
       </div>
     </div>
   )
