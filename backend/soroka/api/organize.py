@@ -10,7 +10,8 @@ from .. import models as m
 from ..db import get_db, now
 from ..deps import Principal, audit, client_ip, ui_user
 from ..pipeline.control import stop_processing_many
-from ..search import index_documents
+from ..jobs import enqueue_reindex
+from ..search import reindex_now_or_later
 
 router = APIRouter(prefix="/api", tags=["organize"])
 
@@ -236,10 +237,10 @@ def _tagged_doc_ids(db: DB, tag_ids: list[int]) -> list[int]:
             .distinct().all()]
 
 
-def _reindex(db: DB, doc_ids: list[int]) -> None:
-    """Tag names are part of the search index: documents whose tags changed are indexed again. Caller commits."""
-    db.flush()
-    index_documents(db, db.query(m.Document).filter(m.Document.id.in_(doc_ids or [-1])).populate_existing().all())
+def _reindex(db: DB, doc_ids: list[int]) -> list[int]:
+    """Tag names are part of the search index: documents whose tags changed are indexed again, now when they are
+    few. Caller commits, then queues the rest: enqueue_reindex(returned ids)."""
+    return reindex_now_or_later(db, doc_ids)
 
 
 def _chats_retag(db: DB, mapping: dict[int, int | None]) -> None:
@@ -254,6 +255,7 @@ def update_tag(tid: int, body: TagPatch, request: Request, p: Principal = Depend
     t = db.get(m.Tag, tid)
     if t is None:
         raise HTTPException(404)
+    later: list[int] = []
     if body.name is not None:
         new = _clean_tag(body.name)
         if not new:
@@ -273,11 +275,12 @@ def update_tag(tid: int, body: TagPatch, request: Request, p: Principal = Depend
             t.name = new
             for ch in children:
                 ch.name = renamed[ch.id]
-            _reindex(db, _tagged_doc_ids(db, list(renamed)))
+            later = _reindex(db, _tagged_doc_ids(db, list(renamed)))
     if body.color is not None:
         t.color = body.color[:20]
     audit(db, p, "tag_updated", tid, client_ip(request), name=t.name)
     db.commit()
+    enqueue_reindex(later)
     return {"ok": True}
 
 
@@ -300,9 +303,10 @@ def merge_tags(body: MergeIn, request: Request, p: Principal = Depends(ui_user),
                        ON CONFLICT DO NOTHING"""), {"t": body.target_id, "s": src})
     db.query(m.Tag).filter(m.Tag.id.in_(src)).delete(synchronize_session=False)
     _chats_retag(db, {s: body.target_id for s in src})
-    _reindex(db, docs)
+    later = _reindex(db, docs)
     audit(db, p, "tags_merged", body.target_id, client_ip(request), sources=src)
     db.commit()
+    enqueue_reindex(later)
     return {"ok": True}
 
 
@@ -314,7 +318,8 @@ def delete_tag(tid: int, request: Request, p: Principal = Depends(ui_user), db: 
     docs = _tagged_doc_ids(db, [tid])
     db.delete(t)
     _chats_retag(db, {tid: None})
-    _reindex(db, docs)
+    later = _reindex(db, docs)
     audit(db, p, "tag_deleted", tid, client_ip(request), name=t.name)
     db.commit()
+    enqueue_reindex(later)
     return {"ok": True}

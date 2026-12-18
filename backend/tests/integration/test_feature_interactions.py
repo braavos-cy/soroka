@@ -373,6 +373,24 @@ def test_bulk_tagging_makes_documents_findable_by_the_tag(api):
     assert found == set(ids[1:])
 
 
+def test_many_documents_are_indexed_again_by_a_job_when_their_tag_is_renamed(api, monkeypatch):
+    from soroka import search
+    ids = [d for i in range(3) for d in api.upload([(f"r{i}.txt", f"письмо номер {i}".encode())])]
+    run_jobs()
+    tag = api.post("/api/tags", json={"name": "Счета", "color": "#888"}).json()["id"]
+    monkeypatch.setattr(search, "REINDEX_INLINE", 2)  # more than 2: a job
+    assert api.post("/api/documents/bulk", json={"ids": ids, "action": "tag_add", "tag_ids": [tag]}).status_code == 200
+    run_jobs()
+
+    def found(q: str) -> set[int]:
+        return {d["id"] for d in api.get("/api/documents", params={"q": q}).json()["items"]}
+    assert found("счета") == set(ids)
+    assert api.patch(f"/api/tags/{tag}", json={"name": "Квитанции ЖКХ"}).status_code == 200
+    assert found("жкх") == set()  # the request did not wait for it
+    run_jobs()
+    assert found("жкх") == set(ids) and found("счета") == set()
+
+
 def test_upload_page_accepts_what_the_server_accepts():
     """The upload page checks files before sending them, with its own copy of the list and the limit (the server
     and the page are built separately); a type added to one side only was refused, or offered and then refused."""

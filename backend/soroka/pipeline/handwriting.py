@@ -167,7 +167,7 @@ def needs_scan_query(db):
         (m.HwPage.page_id.is_(None)) | (m.HwPage.words_key.is_distinct_from(m.Page.words_key)))
 
 
-def scan_page(db, page_id: int) -> int:
+def scan_page(db, page_id: int, dirty: set[int] | None = None) -> int:
     """Finds and scores the page's weak lines (replacing those of an older reading); lines cut out the same as one
     read before get that reading. Returns the number of lines found."""
     from . import ocr as O
@@ -221,7 +221,7 @@ def scan_page(db, page_id: int) -> int:
     db.add(hp)
     db.commit()
     if any(r.status == "read" for r in rows):
-        apply_page(db, page.id)
+        apply_page(db, page.id, dirty)
     return len(rows)
 
 
@@ -230,12 +230,16 @@ def scan_pages(page_ids: list[int]) -> None:
     from ..jobs import redis
     try:
         with SessionLocal() as db:
-            for pid in page_ids:
-                try:
-                    scan_page(db, pid)
-                except Exception:  # noqa: BLE001
-                    db.rollback()
-                    log.exception("handwriting: scanning page %s failed", pid)
+            dirty: set[int] = set()
+            try:
+                for pid in page_ids:
+                    try:
+                        scan_page(db, pid, dirty)
+                    except Exception:  # noqa: BLE001
+                        db.rollback()
+                        log.exception("handwriting: scanning page %s failed", pid)
+            finally:
+                refresh_documents(db, dirty)
     finally:
         redis().delete(LOCK_SCAN)
 
@@ -300,7 +304,7 @@ def next_page(db) -> int | None:
         ORDER BY l.score DESC, l.id LIMIT 1""")).scalar()
 
 
-def read_page_lines(db, page_id: int, until: float) -> int:
+def read_page_lines(db, page_id: int, until: float, dirty: set[int] | None = None) -> int:
     """Reads the page's pending lines, best first, until the time `until` (time.time()); puts what was read into
     the page. Returns the number read; -1 when the reader could not be reached (the job stops)."""
     page = db.get(m.Page, page_id)
@@ -330,7 +334,7 @@ def read_page_lines(db, page_id: int, until: float) -> int:
         db.commit()
         n += 1
     if n:
-        apply_page(db, page_id)
+        apply_page(db, page_id, dirty)
     return n
 
 
@@ -340,11 +344,15 @@ def read_lines() -> None:
     try:
         with SessionLocal() as db:
             until = min(time.time() + JOB_SECONDS, window_end(db).timestamp())
-            while time.time() < until and in_window(db):
-                redis().expire(LOCK_READ, JOB_SECONDS + 600)
-                pid = next_page(db)
-                if pid is None or read_page_lines(db, pid, until) <= 0:
-                    break  # nothing to read, the reader not reachable, or the time is up
+            dirty: set[int] = set()  # documents made again when the job ends (within JOB_SECONDS)
+            try:
+                while time.time() < until and in_window(db):
+                    redis().expire(LOCK_READ, JOB_SECONDS + 600)
+                    pid = next_page(db)
+                    if pid is None or read_page_lines(db, pid, until, dirty) <= 0:
+                        break  # nothing to read, the reader not reachable, or the time is up
+            finally:
+                refresh_documents(db, dirty)
     finally:
         redis().delete(LOCK_READ)
 
@@ -365,11 +373,12 @@ def place_words(tokens: list[str], old: list[dict], box: list[int]) -> list[list
     return out
 
 
-def apply_page(db, page_id: int) -> int:
+def apply_page(db, page_id: int, dirty: set[int] | None = None) -> int:
     """Puts the lines read (status read) into the page's current reading: words, text-layer PDF, text, search.
-    Returns the number of lines put in."""
+    Returns the number of lines put in. dirty: the page's documents are added to it, for refresh_documents once the
+    job is through with them (else they are refreshed here)."""
     from . import ocr as O
-    from ..search import documents_with_page, index_documents, current_page_ids
+    from ..search import documents_with_page
     db.execute(sa_text("SELECT id FROM page WHERE id = :i FOR UPDATE"), {"i": page_id})
     page = db.get(m.Page, page_id)
     hp = db.get(m.HwPage, page_id)
@@ -428,12 +437,7 @@ def apply_page(db, page_id: int) -> int:
         hp.words_key = page.words_key  # the lines still belong to this reading (the same image, the same lines)
         hp.done = db.query(m.HwLine).filter(m.HwLine.page_id == page_id, m.HwLine.status == "done").count()
         hp.applied_at = now()
-        docs = documents_with_page(db, page_id)
-        for d in docs:
-            ids = current_page_ids(db, d)
-            texts = dict(db.query(m.Page.id, m.Page.text).filter(m.Page.id.in_(ids or [-1])))
-            d.content = "\n\f\n".join(texts.get(i) or "" for i in ids)
-        index_documents(db, docs)
+        docs = {d.id for d in documents_with_page(db, page_id)}
         db.commit()
     except Exception:
         db.rollback()
@@ -444,7 +448,33 @@ def apply_page(db, page_id: int) -> int:
         if k and k not in (page.words_key, page.text_pdf_key):
             storage().delete(k)
     log.info("handwriting: page %s: %d line(s) put in", page_id, len(new))
+    if dirty is None:
+        refresh_documents(db, docs)
+    else:
+        dirty |= docs
     return len(new)
+
+
+def refresh_documents(db, doc_ids: set[int]) -> None:
+    """The text and search index of these documents made again from their pages' text, once each: done for every
+    page read, a 196-page document was reindexed whole 196 times (0.56 s each). Commits each document."""
+    from ..search import NO_TEXT, current_page_ids, index_documents
+    for i in sorted(doc_ids):
+        try:
+            # the lock finalize_document takes: not interleaved with a page job finishing
+            db.execute(sa_text("SELECT id FROM document WHERE id = :i FOR UPDATE"), {"i": i})
+            d = db.get(m.Document, i, options=NO_TEXT, populate_existing=True)
+            if d is None:
+                db.rollback()
+                continue
+            ids = current_page_ids(db, d)
+            texts = dict(db.query(m.Page.id, m.Page.text).filter(m.Page.id.in_(ids or [-1])))
+            d.content = "\n\f\n".join(texts.get(p) or "" for p in ids)
+            index_documents(db, [d])
+            db.commit()
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            log.exception("handwriting: document %s: text and search index not refreshed", i)
 
 
 # ---------------------------------------------------------------- scheduling

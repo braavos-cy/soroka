@@ -48,6 +48,19 @@ def enqueue_finalize(document_id: int, priority: str = "default") -> None:
     _enqueue(priority, "soroka.pipeline.control.finalize_document", document_id)
 
 
+def enqueue_reindex(doc_ids: list[int]) -> None:
+    """Search index of these documents made again in the background (their tags changed). Not left to the scheduler
+    when Redis cannot take it: done here and now instead."""
+    if not doc_ids:
+        return
+    try:
+        queue("default").enqueue("soroka.search.reindex_job", list(doc_ids))
+    except RedisError:
+        log.warning("could not queue the reindex of %d documents: done in the request", len(doc_ids), exc_info=True)
+        from .search import reindex_job
+        reindex_job(list(doc_ids))
+
+
 def queue_lengths() -> dict[str, int]:
     return {n: len(queue(n)) for n in ("high", "default", "low")}
 

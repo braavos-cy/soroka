@@ -181,6 +181,32 @@ def _rest_words(body: str, rest: str) -> str:
     return " ".join(list(new)[:MAX_REST_WORDS])
 
 
+# Documents indexed again in the request that changed their tags; more than this go to a background job (reindex_job):
+# renaming a tag on 60 documents held the request for 1.4 s, and the documents' rows locked (their page jobs waited)
+REINDEX_INLINE = 20
+REINDEX_BATCH = 50
+
+
+def reindex_now_or_later(db: DB, doc_ids: list[int]) -> list[int]:
+    """Indexes the documents again now when they are few (the caller commits); returns those left for reindex_job,
+    to be queued once the change is committed (jobs.enqueue_reindex)."""
+    if len(doc_ids) > REINDEX_INLINE:
+        return list(doc_ids)
+    db.flush()
+    index_documents(db, db.query(m.Document).filter(m.Document.id.in_(doc_ids or [-1])).populate_existing().all())
+    return []
+
+
+def reindex_job(doc_ids: list[int]) -> None:
+    """Job: index these documents again, REINDEX_BATCH at a time, each batch committed on its own (no row stays
+    locked for long)."""
+    from .db import SessionLocal
+    for i in range(0, len(doc_ids), REINDEX_BATCH):
+        with SessionLocal() as db:
+            index_documents(db, db.query(m.Document).filter(m.Document.id.in_(doc_ids[i:i + REINDEX_BATCH])).all())
+            db.commit()
+
+
 def prune_vocabulary(db: DB) -> int:
     """Drop the typo-tolerance words no document contains any more (deleted or edited documents) and add any
     missing; index_document only ever adds. The words are gathered first, so ingests are not held up. Commits.
