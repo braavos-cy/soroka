@@ -288,7 +288,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const [layout, setLayout] = useState<'grid' | 'list'>(() => { try { return (localStorage.getItem('layout') as any) || 'grid' } catch { return 'grid' } })
 
   // the list's query, without paging
-  const query = useCallback(() => listQuery(params, view, !!user.include_subfolders), [params, view, user.include_subfolders])
+  const query = useCallback(() => listQuery(params, view), [params, view])
 
   const { items, setItems, total, setTotal, loading, fetchList, itemsRef, shown, shownQuery, gone } = useDocList(query, toast)
   const fileTypes = useFileTypes(showFilters, total)
@@ -965,13 +965,13 @@ function FilterPanel({ fileTypes, upFilter, hasUploads, activeFilters, resetFilt
 }
 
 /** The list's query string (without paging) for what the address asks. */
-function listQuery(params: URLSearchParams, view: string, includeSubfolders: boolean): string {
+function listQuery(params: URLSearchParams, view: string): string {
   const p = new URLSearchParams({ view })
   const g = (k: string) => params.get(k) || ''
   if (g('q')) p.set('q', g('q'))
   if (g('folder') === 'none') p.set('unfiled', 'true')
   else if (g('folder') === 'root') { if (!g('q')) p.set('folder_id', '-1') } // Home lists no documents: a folder none is in
-  else if (g('folder')) { p.set('folder_id', g('folder')); if (includeSubfolders) p.set('subfolders', 'true') }
+  else if (g('folder')) p.set('folder_id', g('folder'))
   if (g('tags')) p.set(g('tag_mode') === 'or' ? 'tags_any' : 'tags_all', g('tags'))
   if (g('tags_not')) p.set('tags_not', g('tags_not'))
   for (const k of ['source', 'file_type', 'review', 'status', 'sender', 'chat', 'received_from', 'received_to', 'date_from', 'date_to', 'sort', 'language'])

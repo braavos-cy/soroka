@@ -14,7 +14,6 @@ type Store = {
   docTotal: number
   unfiledTotal: number // documents in no folder ("Not in folders")
   reload: () => void
-  updateUser: (patch: Partial<User>) => void
   /** a short message at the bottom; `action`: a button in it (Undo), the message then stays longer */
   toast: (msg: string, action?: ToastAction) => void
 }
@@ -28,7 +27,6 @@ export const useStore = () => useContext(StoreCtx)
 export function StoreProvider({ user: initialUser, children }: { user: User; children: React.ReactNode }) {
   const [user, setUser] = useState<User>(initialUser)
   useEffect(() => setUser(initialUser), [initialUser])
-  const updateUser = useCallback((patch: Partial<User>) => setUser((u) => ({ ...u, ...patch })), [])
   const [folders, setFolders] = useState<Folder[]>([])
   const [tags, setTags] = useState<Tag[]>([])
   const [reviewCount, setReviewCount] = useState(0)
@@ -89,8 +87,8 @@ export function StoreProvider({ user: initialUser, children }: { user: User; chi
   }, [])
   const tagById = useMemo(() => new Map(tags.map((t) => [t.id, t])), [tags])
   // the same object while nothing in it changed: a navigation or a toast no longer redraws every component using the store
-  const value = useMemo(() => ({ user, folders, tags, tagById, reviewCount, rejectedNew, tagMaxLen, docTotal, unfiledTotal, reload, updateUser, toast }),
-    [user, folders, tags, tagById, reviewCount, rejectedNew, tagMaxLen, docTotal, unfiledTotal, reload, updateUser, toast])
+  const value = useMemo(() => ({ user, folders, tags, tagById, reviewCount, rejectedNew, tagMaxLen, docTotal, unfiledTotal, reload, toast }),
+    [user, folders, tags, tagById, reviewCount, rejectedNew, tagMaxLen, docTotal, unfiledTotal, reload, toast])
   return (
     <StoreCtx.Provider value={value}>
       {children}

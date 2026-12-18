@@ -156,7 +156,6 @@ def first_pages(db: DB, docs: list[m.Document]) -> dict[int, tuple[int, str | No
 class DocFilters:
     """The list's filters (query parameters of GET /documents)."""
     folder_id: int | None = None
-    subfolders: bool = False
     unfiled: bool = False
     tags_all: str = ""
     tags_any: str = ""
@@ -182,8 +181,7 @@ class DocFilters:
         else:
             qry = qry.filter(m.Document.listed)
         if self.folder_id is not None:
-            qry = qry.filter(m.Document.folder_id.in_(subtree_ids(db, self.folder_id) if self.subfolders
-                                                      else [self.folder_id]))
+            qry = qry.filter(m.Document.folder_id == self.folder_id)
         elif self.unfiled:  # "Not in folders": documents no folder holds
             qry = qry.filter(m.Document.folder_id.is_(None))
         qry = self._tags(qry)
