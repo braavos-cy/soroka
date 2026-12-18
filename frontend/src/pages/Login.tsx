@@ -20,7 +20,7 @@ export default function Login({ step, onDone }: { step: string; onDone: () => vo
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    if (cur === 'totp_setup' && !setup) api('/api/auth/totp/setup', { method: 'POST' }).then(setSetup).catch((e) => setErr(e.detail))
+    if (cur === 'totp_setup' && !setup) api('/api/auth/totp/setup', { method: 'POST' }).then(setSetup).catch((e) => setErr(errText(t, e.detail)))
   }, [cur])
 
   const run = async (fn: () => Promise<void>) => {

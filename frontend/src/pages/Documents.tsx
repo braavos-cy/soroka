@@ -204,8 +204,8 @@ function upStatus(u: UpTask, t: (k: string) => string): string {
   if (u.state === 'error') {
     if (u.error === 'network_retrying') return errText(t, 'network_retrying')
     // a code without its own message (an internal one) is not shown as such: the general message instead
-    const code = u.error || 'upload_failed', msg = errText(t, code)
-    return `${t('up_error')}: ${msg === code ? t('err_upload_failed') : msg}`
+    const code = u.error || 'upload_failed'
+    return `${t('up_error')}: ${t('err_' + code) === 'err_' + code ? t('err_upload_failed') : errText(t, code)}`
   }
   return t('up_' + u.state)
 }

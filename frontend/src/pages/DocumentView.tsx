@@ -1,7 +1,7 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
-import { useT } from '../i18n'
+import { errText, useT } from '../i18n'
 import { folderPath, useStore } from '../store'
 import { FileName, fmtBytes, fmtDate, PageThumb, TagAdder, TagChips, TierBadge } from '../components/Pickers'
 import { Menu, pressable, Select, useDialog } from '../components/ui'
@@ -75,15 +75,24 @@ export default function DocumentView() {
   const openDoc = useRef(id)
   openDoc.current = id
   const lastDoc = useRef<string | null>(null)
+  // why the document cannot be shown: gone (404), or the first load failed (offline, server down). Only "Loading…"
+  // showed, for good, with an English "Not Found" toast
+  const [loadErr, setLoadErr] = useState<string | null>(null)
   const loadDoc = useCallback(() => {
     const want = id
     return api(`/api/documents/${want}`, { raw: true }).then((r: Response) => r.text()).then((text) => {
-      if (openDoc.current !== want || text === lastDoc.current) return
+      if (openDoc.current !== want) return
+      setLoadErr(null)
+      if (text === lastDoc.current) return
       lastDoc.current = text
       setDoc(JSON.parse(text))
-    }).catch((e) => toast(e.detail))
+    }).catch((e) => {
+      if (openDoc.current !== want) return
+      if (e.status === 404) { setDoc(null); lastDoc.current = null; setLoadErr('not_found') }
+      else setLoadErr(e.detail)  // shown only while there is no document yet; a failed poll is tried again later
+    })
   }, [id])
-  useEffect(() => { loadDoc() }, [loadDoc])
+  useEffect(() => { setLoadErr(null); loadDoc() }, [loadDoc])
   // a page number from the address that the document does not have (pages removed since): the last page
   useEffect(() => { if (doc?.pages?.length && pageIdx >= doc.pages.length) setPageIdx(doc.pages.length - 1) }, [doc?.pages?.length, pageIdx])
   // keep the open page's thumbnail in sight (opened at a search occurrence's page, or moved to another page);
@@ -141,6 +150,15 @@ export default function DocumentView() {
   }
   const post = async (url: string, body?: any) => { try { await api(url, { method: 'POST', body }); loadPage(); loadDoc(); reloadStore() } catch (e: any) { toast(e.detail) } }
 
+  if (!doc && loadErr) return (
+    <div className="page-error">
+      <h3>{loadErr === 'not_found' ? t('doc_not_found') : errText(t, loadErr)}</h3>
+      <div className="row">
+        {loadErr !== 'not_found' && <button className="primary" onClick={() => loadDoc()}><RefreshCw size={15} /> {t('try_again')}</button>}
+        <button onClick={() => nav('/')}><ArrowLeft size={15} /> {t('back_to_documents')}</button>
+      </div>
+    </div>
+  )
   if (!doc) return <div className="page-pad muted">{t('loading')}</div>
   const trashed = !!doc.trashed_at
   // Trash and Rejected are only looked at: compare, info and text, download, restore / rescue, delete for good.

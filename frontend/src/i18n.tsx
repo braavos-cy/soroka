@@ -166,6 +166,7 @@ const en = {
   err_app_updated: 'Soroka has been updated. Reload the page to continue.', err_page_failed: 'This page could not be shown. Reload it; if that does not help, go back and try again.', reload_page: 'Reload page',
   searching: 'Searching…',
   up_more: '+ {n} more uploads waiting',
+  err_failed: 'That did not work. Please try again.', err_offline: 'No connection to the server. Check your internet connection and try again.', err_server_unavailable: 'The server is not available right now (it may be updating). Try again in a minute.', err_server_error: 'Something went wrong on the server. Please try again in a moment.', err_not_found: 'Not found: it may have been deleted.', err_too_large: 'The request is too large.', err_too_many_requests: 'Too many requests: wait a moment and try again.', err_forbidden: 'You are not allowed to do that.', err_not_authenticated: 'You have been signed out: sign in again.', err_request_failed: 'The server did not accept the request. Reload the page and try again.', doc_not_found: 'Document not found: it may have been deleted for good.', back_to_documents: 'Back to documents', try_again: 'Try again',
 }
 type Key = keyof typeof en
 
@@ -333,6 +334,7 @@ const ru: Partial<Record<Key, string>> = {
   err_app_updated: 'Сорока обновилась. Обновите страницу, чтобы продолжить.', err_page_failed: 'Не удалось показать эту страницу. Обновите её; если не поможет, вернитесь назад и попробуйте ещё раз.', reload_page: 'Обновить страницу',
   searching: 'Ищем…',
   up_more: 'и ещё {n} в очереди на загрузку',
+  err_failed: 'Не получилось. Попробуйте ещё раз.', err_offline: 'Нет связи с сервером. Проверьте интернет и попробуйте ещё раз.', err_server_unavailable: 'Сервер сейчас недоступен (возможно, обновляется). Попробуйте через минуту.', err_server_error: 'Ошибка на сервере. Попробуйте ещё раз чуть позже.', err_not_found: 'Не найдено: возможно, это уже удалили.', err_too_large: 'Слишком большой запрос.', err_too_many_requests: 'Слишком много запросов: подождите немного и попробуйте снова.', err_forbidden: 'Нет прав на это действие.', err_not_authenticated: 'Вы вышли из системы: войдите снова.', err_request_failed: 'Сервер не принял запрос. Обновите страницу и попробуйте ещё раз.', doc_not_found: 'Документ не найден: возможно, его удалили навсегда.', back_to_documents: 'К документам', try_again: 'Попробовать ещё раз',
 }
 
 export type Lang = 'ru' | 'en'
@@ -342,12 +344,14 @@ export function makeT(lang: Lang): T {
   return (k) => (dicts[lang] as any)[k] ?? (en as any)[k] ?? k
 }
 /** Human-readable text for an API error code, in the current language (falls back to the raw code). */
-export function errText(t: T, detail: string): string {
+export function errText(t: T, detail: string | null | undefined): string {
+  if (!detail) return t('err_failed')
   const own = t('err_' + detail)
   if (own !== 'err_' + detail) return own
   const rule = t('pw_rule_' + detail)
   if (rule !== 'pw_rule_' + detail) return t('err_password_policy') + ' ' + rule
-  return detail
+  // a code with no words of its own (an internal one) is not shown as such; any other text is a message already
+  return /^[a-z][a-z0-9_]*$/.test(detail) ? t('err_failed') : detail
 }
 /** "3 documents"; Russian: 1 документ, 2–4 документа, 5+ документов (11–14 → документов). Forms in `key` are '|'-separated. */
 export function plural(t: T, lang: Lang, n: number, key: string): string {

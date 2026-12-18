@@ -15,10 +15,24 @@ export async function api<T = any>(path: string, opts: Opts = {}): Promise<T> {
   let body: BodyInit | undefined
   if (opts.form) body = opts.form
   else if (opts.body !== undefined) { headers['content-type'] = 'application/json'; body = JSON.stringify(opts.body) }
-  const r = await fetch(path, { method: opts.method || (body ? 'POST' : 'GET'), headers, body, credentials: 'same-origin' })
+  let r: Response
+  try {
+    r = await fetch(path, { method: opts.method || (body ? 'POST' : 'GET'), headers, body, credentials: 'same-origin' })
+  } catch (e) {
+    // no answer at all (offline, server unreachable): a TypeError without a detail, which showed no message anywhere
+    console.warn(path, e)
+    throw new ApiError(0, 'offline')
+  }
   if (!r.ok) {
-    let detail = r.statusText
-    try { const j = await r.json(); detail = typeof j.detail === 'string' ? j.detail : JSON.stringify(j.detail) } catch { /* */ }
+    let detail: string | null = null
+    let raw: unknown = null
+    try { const j = await r.json(); raw = j.detail; if (typeof j.detail === 'string') detail = j.detail } catch { /* not JSON */ }
+    // the server's own error codes are shown in words (errText); everything else gets a code of its own here, never
+    // the browser's English status text ("Bad Gateway", "Not Found") or a validation error's raw JSON
+    if (detail === null || detail === 'Not Found') {
+      console.warn(path, r.status, raw ?? r.statusText)
+      detail = statusCode(r.status)
+    }
     if (r.status === 403 && detail === 'reauth_required' && !opts.noReauth && reauthHandler) {
       if (await reauthHandler()) return api(path, { ...opts, noReauth: true })
     }
@@ -28,6 +42,17 @@ export async function api<T = any>(path: string, opts: Opts = {}): Promise<T> {
   if (opts.raw) return r as any
   const ct = r.headers.get('content-type') || ''
   return (ct.includes('json') ? r.json() : r.text()) as Promise<T>
+}
+
+function statusCode(status: number): string {
+  if (status === 404) return 'not_found'
+  if (status === 502 || status === 503 || status === 504) return 'server_unavailable' // restarting (an update) or overloaded
+  if (status >= 500) return 'server_error'
+  if (status === 413) return 'too_large'
+  if (status === 429) return 'too_many_requests'
+  if (status === 401) return 'not_authenticated'
+  if (status === 403) return 'forbidden'
+  return 'request_failed'
 }
 
 /** GET that resolves to null when the answer is exactly what `last` holds (the previous answer's text), so repeated

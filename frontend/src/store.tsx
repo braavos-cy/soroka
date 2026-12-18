@@ -81,7 +81,7 @@ export function StoreProvider({ user: initialUser, children }: { user: User; chi
   // a new message restarts the timer (the previous message's timer used to hide it early)
   const toastTimer = useRef<number>()
   const toast = useCallback((m: string) => {
-    setMsg(m)
+    setMsg(m || 'failed') // an error without a message of its own (a script error) still says something went wrong
     window.clearTimeout(toastTimer.current)
     toastTimer.current = window.setTimeout(() => setMsg(null), 3500)
   }, [])
