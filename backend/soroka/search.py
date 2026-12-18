@@ -249,6 +249,10 @@ def _term_query(db: DB, term: str):
     # a single letter is matched as a whole word only: as a prefix it would match every word starting with it
     lex = f"{t}:*" if len(t) >= 2 else t
     q = _any_config(lex)
+    if GREEK.search(t) and len(t) >= 5 and t[-1] in "οό":
+        # the Greek stemmer cuts the plural of -ιο nouns shorter than the singular (τιμολόγιο -> τιμολογι, τιμολόγια
+        # -> τιμολο; βιβλίο, δελτίο, λογιστήριο ...): the plural's stem, a prefix of the singular's, finds both
+        q = q.op("||")(func.to_tsquery("greek", literal(t[:-1] + ("α" if t[-1] == "ο" else "ά") + ":*")))
     if len(t) >= 4 and not t.isdigit():
         # typo tolerance, only for a word the documents do not contain as typed: a correctly spelled word must
         # not drag in look-alikes (доходах -> походах). Known: the first vocabulary word from t on in byte order

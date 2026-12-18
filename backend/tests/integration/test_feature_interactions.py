@@ -428,7 +428,7 @@ GREEK_WORDS = "συμβόλαιο μίσθωσης κατοικίας εκμισ
 
 
 def test_greek_text_is_found_without_accents_and_in_other_word_forms(api):
-    [doc] = api.upload([("gr.txt", "Συμβόλαιο μίσθωσης κατοικίας στην Αθήνα, οδός Πανεπιστημίου 45.".encode())])
+    [doc] = api.upload([("gr.txt", "Συμβόλαιο μίσθωσης κατοικίας στην Αθήνα, οδός Πανεπιστημίου 45. Τιμολόγια.".encode())])
     run_jobs()
     for q in ("Αθήνα", "αθηνα", "ΑΘΗΝΑ", "συμβολαίου", "μισθωση", "\"μίσθωσης κατοικίας\"", "Πανεπ"):
         items = api.get("/api/documents", params={"q": q}).json()["items"]
@@ -437,6 +437,11 @@ def test_greek_text_is_found_without_accents_and_in_other_word_forms(api):
     assert "\x01Αθήνα\x02" in hit["text"]  # marked as typed in the document, accents and all
     assert hit["where"] == "text" and hit["page"] == 0  # the list loads no text, a search does: to find the page
     assert api.get(f"/api/documents/{doc}").json()["language"] == "el"
+    # the plural stems shorter than the singular: found by the singular too, also when that is a known word (then
+    # typo tolerance adds no look-alikes)
+    [other] = api.upload([("gr2.txt", "Ένα τιμολόγιο ρεύματος.".encode())])
+    run_jobs()
+    assert {d["id"] for d in api.get("/api/documents", params={"q": "τιμολόγιο"}).json()["items"]} == {doc, other}
 
 
 @pytest.mark.skipif(not Path(os.environ.get("TESSDATA_PREFIX", "/usr/share/tessdata-best"), "ell.traineddata").exists(),
