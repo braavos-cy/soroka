@@ -643,3 +643,6 @@ td.nowrap { white-space: nowrap; }
 .list-head .toolbar { position: static; }
 /* phones: only the toolbar stays (as before), a tall filter panel would cover the list */
 @media (max-width: 800px) { .list-head { display: contents; } .list-head .toolbar { position: sticky; } }
+/* a page that failed to draw (ErrorBoundary), or a document / folder that is gone: a message and what to do */
+.page-error { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 24px; max-width: 560px; }
+.page-error h3 { margin: 0; font-weight: 600; }

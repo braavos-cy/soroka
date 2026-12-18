@@ -13,6 +13,7 @@ const ReviewPage = lazy(() => import('./pages/Review'))
 const AdminPage = lazy(() => import('./pages/Admin'))
 const AccountPage = lazy(() => import('./pages/Account'))
 import { ReauthModal } from './components/Reauth'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { DialogProvider, useDialog } from './components/ui'
 import { UploadsProvider } from './components/uploads'
 import { PanelLeftClose, PanelLeftOpen, Bird, CircleUser, Files, History, ListChecks, LogOut, Menu, Search, Settings, ShieldX, Trash2, X } from 'lucide-react'
@@ -128,6 +129,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
         )}
         {drawer && <div className="drawer-bg" onClick={() => setDrawer(false)}><div className="drawer" onClick={(e) => e.stopPropagation()}><Sidebar /></div></div>}
         <div className="content">
+          <ErrorBoundary resetKey={loc.pathname}>
           <Suspense fallback={null}>
           <Routes>
             <Route path="/" element={<DocumentsPage view="active" />} />
@@ -139,6 +141,7 @@ function Shell({ onLogout }: { onLogout: () => void }) {
             <Route path="/account" element={<AccountPage />} />
           </Routes>
           </Suspense>
+          </ErrorBoundary>
         </div>
       </div>
     </div>
