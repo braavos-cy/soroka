@@ -458,6 +458,36 @@ def test_many_documents_are_indexed_again_by_a_job_when_their_tag_is_renamed(api
     assert found("жкх") == set(ids) and found("счета") == set()
 
 
+def test_the_reindex_job_does_not_index_text_older_than_a_finishing_page_job(api):
+    """A page job finishing (finalize_document: new text, indexed, under the document's row lock) while the tag
+    reindex job works on the same document: the job read the old text before the lock was free and wrote its index
+    over the new one. The document was then found by its old words, not by the new ones."""
+    import threading
+    import time
+
+    from soroka.search import index_document, reindex_job
+    (doc,) = api.upload([("race.txt", "старый текст письма".encode())])
+    run_jobs()
+    holder = SessionLocal()
+    try:
+        holder.execute(text("SELECT id FROM document WHERE id = :i FOR UPDATE"), {"i": doc})
+        d = holder.get(m.Document, doc)
+        d.content = "новый текст пересчитанный"
+        index_document(holder, d)
+        job = threading.Thread(target=reindex_job, args=([doc],))
+        job.start()
+        time.sleep(0.5)  # the job is waiting for the row now
+        holder.commit()
+    finally:
+        holder.close()
+    job.join(30)
+    found = {d["id"] for d in api.get("/api/documents", params={"q": "пересчитанный"}).json()["items"]}
+    assert doc in found
+    with SessionLocal() as db:
+        pages = db.execute(text("SELECT text FROM search_page WHERE document_id = :d"), {"d": doc}).scalars().all()
+    assert pages == ["новый текст пересчитанный"], pages
+
+
 def test_text_hits_come_from_their_pages(api):
     pages = ["счёт за газ", "акт сверки, договор поставки и договор аренды", "приложение: договор поставки"]
     [d] = api.upload([(f"p{i}.txt", t.encode()) for i, t in enumerate(pages)], combine=True)

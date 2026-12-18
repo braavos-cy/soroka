@@ -237,11 +237,16 @@ def reindex_now_or_later(db: DB, doc_ids: list[int]) -> list[int]:
 
 def reindex_job(doc_ids: list[int]) -> None:
     """Job: index these documents again, REINDEX_BATCH at a time, each batch committed on its own (no row stays
-    locked for long)."""
+    locked for long). The rows are locked before they are read, in id order (the lock finalize_document takes): read
+    first, a page job's new text committed meanwhile was indexed over with the old one, and the document was no
+    longer found by its new words."""
     from .db import SessionLocal
-    for i in range(0, len(doc_ids), REINDEX_BATCH):
+    ids = sorted(set(doc_ids))
+    for i in range(0, len(ids), REINDEX_BATCH):
+        part = ids[i:i + REINDEX_BATCH]
         with SessionLocal() as db:
-            index_documents(db, db.query(m.Document).filter(m.Document.id.in_(doc_ids[i:i + REINDEX_BATCH])).all())
+            db.execute(text("SELECT id FROM document WHERE id = ANY(:ids) ORDER BY id FOR UPDATE"), {"ids": part})
+            index_documents(db, db.query(m.Document).filter(m.Document.id.in_(part)).populate_existing().all())
             db.commit()
 
 
