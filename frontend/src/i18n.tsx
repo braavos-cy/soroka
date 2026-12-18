@@ -154,6 +154,7 @@ const en = {
   // why a step was skipped
   skip_born_digital: 'Not needed: this page comes from a file that already contains text (PDF, Word, Excel, PowerPoint), so there is no photo to fix.',
   skip_text_from_file: 'Not needed: the text was taken directly from the file, and the page has no pictures to read.',
+  skip_scan_text_layer: 'Not needed: this scan was already recognised when it was scanned, and that text was taken from the file.',
   ocr_from_file_pics: 'The text was taken directly from the file. OCR read only the pictures on this page ({m}); {n} of them contain text, which was added.',
   ocr_from_file_no_pic_text: 'The text was taken directly from the file. OCR read only the pictures on this page ({n}) and found no text in them.',
   skip_plain_text: 'Not needed: this is a plain-text file.',
@@ -329,6 +330,7 @@ const ru: Partial<Record<Key, string>> = {
   why_cons_reopened: 'Прочиталось слишком мало настоящих слов, поэтому страница повёрнута и распознана заново (см. «Ориентация»).',
   skip_born_digital: 'Не требуется: страница из файла, в котором уже есть текст (PDF, Word, Excel, PowerPoint), — исправлять нечего.',
   skip_text_from_file: 'Не требуется: текст взят прямо из файла, картинок на странице нет.',
+  skip_scan_text_layer: 'Не требуется: этот скан был распознан ещё при сканировании, его текст взят из файла.',
   ocr_from_file_pics: 'Текст взят прямо из файла. Распознавались только картинки на странице ({m}); текст есть в {n} из них, он добавлен.',
   ocr_from_file_no_pic_text: 'Текст взят прямо из файла. Распознавались только картинки на странице ({n}), текста в них нет.',
   skip_plain_text: 'Не требуется: это обычный текстовый файл.',

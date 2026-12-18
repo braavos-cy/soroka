@@ -1,4 +1,5 @@
 """Stage 0: decode and normalize sources into pages (images, PDF pages, office via LibreOffice)."""
+import ctypes
 import io
 import os
 import re
@@ -115,21 +116,78 @@ def pdf_page_kinds(data: bytes, digital: bool = False) -> list[dict]:
 MIN_IMAGE_PX = 64  # smaller pictures (icons, bullets, lines) hold no readable text
 MIN_IMAGE_SHARE = 0.01  # of the page area, as shown
 MAX_IMAGES = 20  # per page
+# letters and digits of invisible text over a picture from which it counts as read already: a scan with the OCR
+# text layer the scanner (app) put on it. Invisible text over a picture is what OCR programs write, nothing else.
+COVERED_CHARS = 20
+_INVISIBLE = (pdfium_c.FPDF_TEXTRENDERMODE_INVISIBLE, pdfium_c.FPDF_TEXTRENDERMODE_CLIP)
 
 
-def pdf_page_images(data: bytes, index: int) -> list[tuple[np.ndarray, tuple[float, float, float, float]]]:
+def _pixel_mapper(page, scale: float):
+    """A function taking a rectangle in the page's own coordinates (left, bottom, right, top in points, y up: as the
+    text layer and the page objects give them) to (x0, y0, x1, y1) pixels of the page as drawn at `scale`, with
+    the page's /Rotate and crop box applied exactly as pdfium draws it. Boxes taken as x * scale, (height - y) *
+    scale were right only on an unturned page: on a landscape page stored turned (/Rotate 90) they came out
+    sideways and above the page, so highlights and selection missed the words."""
+    k = 64  # pdfium answers in whole device pixels: asked for a page 64 times larger, the map is exact enough
+    w, h = page.get_size()  # as shown, i.e. turned
+    size = (max(1, round(w * scale * k)), max(1, round(h * scale * k)))
+
+    def dev(x: float, y: float) -> tuple[float, float]:
+        dx, dy = ctypes.c_int(), ctypes.c_int()
+        pdfium_c.FPDF_PageToDevice(page.raw, 0, 0, size[0], size[1], 0, x, y, ctypes.byref(dx), ctypes.byref(dy))
+        return dx.value / k, dy.value / k
+
+    (ox, oy), (ax, ay), (bx, by) = dev(0, 0), dev(1000, 0), dev(0, 1000)
+    xx, xy, yx, yy = (ax - ox) / 1000, (ay - oy) / 1000, (bx - ox) / 1000, (by - oy) / 1000
+
+    def to_px(left: float, bottom: float, right: float, top: float) -> tuple[float, float, float, float]:
+        xs = [ox + x * xx + y * yx for x in (left, right) for y in (bottom, top)]
+        ys = [oy + x * xy + y * yy for x in (left, right) for y in (bottom, top)]
+        return min(xs), min(ys), max(xs), max(ys)
+    return to_px
+
+
+def _invisible_chars(page) -> list[tuple[float, float]]:
+    """Where the page's invisible letters and digits are (centres, page coordinates)."""
+    tp = page.get_textpage()
+    try:
+        out = []
+        for i in range(tp.count_chars()):
+            if pdfium_c.FPDFText_GetTextRenderMode(tp.raw, i) not in _INVISIBLE:
+                continue
+            if not chr(pdfium_c.FPDFText_GetUnicode(tp.raw, i) or 32).isalnum():
+                continue
+            left, bottom, right, top = tp.get_charbox(i)
+            out.append(((left + right) / 2, (bottom + top) / 2))
+        return out
+    finally:
+        tp.close()
+
+
+def pdf_page_images(data: bytes, index: int, dpi: int = 150) -> tuple[list[tuple[np.ndarray, tuple, int]], int]:
     """The pictures placed on a PDF page that may hold text, at their own resolution, each with where it is shown
-    (left, top, right, bottom in points from the page's top-left corner). Biggest first."""
+    (x0, y0, x1, y1 in pixels of the page drawn at `dpi`) and how far it is turned there (the page's /Rotate,
+    clockwise). Biggest first. And how many pictures were left out as read already: a scanned page with the text
+    layer of the scanner's OCR (a "sandwich" PDF, as scanner apps and office scanners make them) has its text in
+    that layer; reading the scan again put every word on the page twice."""
     doc = pdfium.PdfDocument(data)
     try:
         page = doc[index]
         pw, ph = page.get_size()
-        found = []
+        to_px = _pixel_mapper(page, dpi / 72)
+        turn = page.get_rotation()
+        hidden = None
+        found, covered = [], 0
         for obj in page.get_objects(filter=(pdfium_c.FPDF_PAGEOBJ_IMAGE,), max_depth=5):
             try:
                 left, bottom, right, top = obj.get_pos()
                 shown = max(0.0, right - left) * max(0.0, top - bottom)
                 if shown < MIN_IMAGE_SHARE * pw * ph:
+                    continue
+                if hidden is None:
+                    hidden = _invisible_chars(page)
+                if sum(left <= x <= right and bottom <= y <= top for x, y in hidden) >= COVERED_CHARS:
+                    covered += 1
                     continue
                 # too small to hold text, told from its header before decoding: pdfium aborts the process (not
                 # an exception) taking the raw pixels of some tiny images (a 1x1 indexed fill stretched as a box)
@@ -145,10 +203,10 @@ def pdf_page_images(data: bytes, index: int) -> list[tuple[np.ndarray, tuple[flo
                 continue
             if min(arr.shape[:2]) < MIN_IMAGE_PX:
                 continue
-            found.append((shown, cv2.cvtColor(arr, cv2.COLOR_RGB2BGR), (left, ph - top, right, ph - bottom)))
+            found.append((shown, cv2.cvtColor(arr, cv2.COLOR_RGB2BGR), to_px(left, bottom, right, top)))
         page.close()
         found.sort(key=lambda f: -f[0])
-        return [(img, box) for _, img, box in found[:MAX_IMAGES]]
+        return [(img, box, turn) for _, img, box in found[:MAX_IMAGES]], covered
     finally:
         doc.close()
 
@@ -178,23 +236,22 @@ def render_pdf_page(data: bytes, index: int, dpi: int = 150) -> np.ndarray:
 
 
 def pdf_page_words(data: bytes, index: int, dpi: int = 150) -> tuple[str, list[dict]]:
-    """Text and word boxes (in pixels at `dpi`) from a PDF text layer."""
+    """Text and word boxes (in pixels of the page drawn at `dpi`) from a PDF text layer."""
     doc = pdfium.PdfDocument(data)
     try:
         page = doc[index]
-        _, ph = page.get_size()
+        to_px = _pixel_mapper(page, dpi / 72)
         tp = page.get_textpage()
         n = tp.count_chars()
         text = tp.get_text_bounded() or ""
-        s = dpi / 72
         words, cur, box, line = [], [], None, 0
         prev_y = None
 
         def flush():
             if cur:
-                x0, y0, x1, y1 = box
+                x0, y0, x1, y1 = to_px(*box)
                 words.append({"text": "".join(cur), "conf": 100.0, "line": line, "block": 1, "par": 1,
-                              "box": [int(x0 * s), int((ph - y1) * s), int((x1 - x0) * s), int((y1 - y0) * s)]})
+                              "box": [int(x0), int(y0), int(x1 - x0), int(y1 - y0)]})
 
         for i in range(n):
             ch = tp.get_text_range(i, 1)

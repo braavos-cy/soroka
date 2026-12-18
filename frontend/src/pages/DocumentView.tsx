@@ -1003,7 +1003,7 @@ function skipWhy(t: (k: string) => string, s: string, d: any, manual: boolean): 
   if (!d || d.status !== 'skipped') return []
   const i = d.info || {}
   if (i.reason === 'born_digital_page') return [t('skip_born_digital')]
-  if (i.reason === 'text_from_file') return [t('skip_text_from_file')]
+  if (i.reason === 'text_from_file') return [t(i.images_read_already ? 'skip_scan_text_layer' : 'skip_text_from_file')]
   if (i.reason === 'plain_text_file') return [t('skip_plain_text')]
   if (s === 'layout' && i.reason === 'phase2') return [t('skip_layout_pdf')]
   if (s === 'dewarp') {

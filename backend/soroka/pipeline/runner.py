@@ -328,8 +328,9 @@ def _process_text_page(db, page: m.Page, run: PageRun) -> None:
         run.record("ocr", "done", tier, "pdf_text_layer+image_ocr", words=len(words), **info)
     elif info["images"]:  # the pictures were read, but none holds text: the text is the file's own
         run.record("ocr", "done", "high", "pdf_text_layer+image_ocr", words=len(words), **info)
-    else:  # nothing was recognised: the text came from the file and there are no pictures
-        run.record("ocr", "skipped", None, "pdf_text_layer", reason="text_from_file", words=len(words), images=0)
+    else:  # nothing was recognised: the text came from the file, and there are no pictures or they are read already
+        run.record("ocr", "skipped", None, "pdf_text_layer", reason="text_from_file", words=len(words), images=0,
+                   images_read_already=info["images_read_already"])
     run.record("layout", "skipped", None, reason="phase2")
     run.record("consistency", "skipped", None)
     lang, _ = O.detect_language(text)
@@ -341,11 +342,11 @@ def _process_text_page(db, page: m.Page, run: PageRun) -> None:
 
 def _ocr_page_images(pdf: bytes, index: int, dpi: int, langs: str) -> tuple[str, list[dict], dict]:
     """OCR of the pictures on a born-digital page: (their text, their words with boxes in page pixels at `dpi`,
-    info). A picture whose OCR finds no real words (a photo, a chart, a logo) adds nothing."""
-    s = dpi / 72
+    info). A picture whose OCR finds no real words (a photo, a chart, a logo) adds nothing; one the page's text
+    layer has read already (a scan with its OCR layer) is not read again."""
     texts, words, used, confs, turned = [], [], 0, [], 0
-    images = pdf_page_images(pdf, index)
-    for i, (img, (left, top, right, bottom)) in enumerate(images):
+    images, covered = pdf_page_images(pdf, index, dpi)
+    for i, (img, (x0, y0, x1, y1), page_turn) in enumerate(images):
         h, w = img.shape[:2]
         up = min(2.0, 1600 / max(h, w))  # small pictures enlarged: Tesseract wants letters ~20 px high
         if up > 1.05:
@@ -363,18 +364,21 @@ def _ocr_page_images(pdf: bytes, index: int, dpi: int, langs: str) -> tuple[str,
         if res["real_words"] < 2:  # nothing readable: a photo, a chart, a logo (a stamp has 2-3 words)
             continue
         used += 1
-        fx, fy = (right - left) / w, (bottom - top) / h  # picture pixels -> points on the page
+        # on the drawn page the picture is turned with the page (/Rotate): a box on the picture as stored is a box
+        # on that turned picture (seen from it, the stored one is turned back the rest of the way)
+        tw, th = (h, w) if page_turn in (90, 270) else (w, h)
+        fx, fy = (x1 - x0) / tw, (y1 - y0) / th  # turned picture pixels -> page pixels
         for x in res["words"]:
-            bx, by, bw, bh = _unrotate_box(x["box"], angle, w, h)
+            bx, by, bw, bh = _unrotate_box(_unrotate_box(x["box"], angle, w, h), (360 - page_turn) % 360, tw, th)
             words.append({**x, "block": 1000 * (i + 1) + x["block"],  # apart from the text layer's lines
-                          "box": [int((left + bx * fx) * s), int((top + by * fy) * s),
-                                  int(bw * fx * s), int(bh * fy * s)]})
+                          "box": [int(x0 + bx * fx), int(y0 + by * fy), int(bw * fx), int(bh * fy)]})
             if x["conf"] >= 0:
                 confs.append(x["conf"])
         texts.append(O.words_to_text(res["words"]))
     mean_conf = round(sum(confs) / len(confs), 1) if confs else 0.0
     return "\n\n".join(texts), words, {"images": len(images), "images_with_text": used, "images_turned": turned,
-                                        "n_words": len(words), "mean_conf": mean_conf}
+                                        "images_read_already": covered, "n_words": len(words),
+                                        "mean_conf": mean_conf}
 
 
 def _ocr_image(img: np.ndarray, langs: str) -> dict:
