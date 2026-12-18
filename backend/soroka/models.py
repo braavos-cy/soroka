@@ -284,7 +284,7 @@ class Document(Base):
     status_detail: Mapped[str] = mapped_column(Text, default="")
     tier: Mapped[str | None] = mapped_column(String(10))  # high|medium|low
     needs_review: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
-    current_version_id: Mapped[int | None] = mapped_column(Integer)
+    current_version_id: Mapped[int | None] = mapped_column(Integer, index=True)
     source_file_ids: Mapped[list] = mapped_column(JSON, default=list)  # files to split into pages on ingest
     page_count: Mapped[int] = mapped_column(Integer, default=0)
     file_type: Mapped[str] = mapped_column(String(20), default="")  # image|pdf|office|mixed
@@ -422,7 +422,18 @@ class SearchWord(Base):
     __tablename__ = "search_word"
     word: Mapped[str] = mapped_column(String(100), primary_key=True)
     __table_args__ = (Index("ix_search_word_trgm", "word", postgresql_using="gin",
-                            postgresql_ops={"word": "gin_trgm_ops"}),)
+                            postgresql_ops={"word": "gin_trgm_ops"}),
+                      # "a word starting with ...": the collation keeps the primary key from answering that
+                      Index("ix_search_word_prefix", "word", postgresql_ops={"word": "varchar_pattern_ops"}))
+
+
+class SearchPage(Base):
+    """A page of a document's text as indexed, for hit lines and their page (search.index_pages, page_hits)."""
+    __tablename__ = "search_page"
+    document_id: Mapped[int] = mapped_column(ForeignKey("document.id", ondelete="CASCADE"), primary_key=True)
+    page_no: Mapped[int] = mapped_column(Integer, primary_key=True)  # index in the document's current version
+    text: Mapped[str] = mapped_column(Text)
+    vector: Mapped[Any] = mapped_column(TSVECTOR, nullable=False)
 
 
 # ---------------------------------------------------------------- handwriting (pipeline/handwriting.py)

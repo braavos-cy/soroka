@@ -391,6 +391,26 @@ def test_many_documents_are_indexed_again_by_a_job_when_their_tag_is_renamed(api
     assert found("жкх") == set(ids) and found("счета") == set()
 
 
+def test_text_hits_come_from_their_pages(api):
+    pages = ["счёт за газ", "акт сверки, договор поставки и договор аренды", "приложение: договор поставки"]
+    [d] = api.upload([(f"p{i}.txt", t.encode()) for i, t in enumerate(pages)], combine=True)
+    run_jobs()
+    [item] = api.get("/api/documents", params={"q": "договор поставки"}).json()["items"]
+    text_hits = [(h["page"], h["text"].replace("\x01", "").replace("\x02", "")) for h in item["hits"]
+                 if h["where"] == "text"]
+    # the pages holding the words (not the first one), the whole phrase first, each line from its own page
+    assert {p for p, _ in text_hits} == {1, 2} and text_hits[0][0] == 1, text_hits
+    assert all("договор" in t and t in pages[p] for p, t in text_hits), text_hits
+    with SessionLocal() as db:
+        assert db.execute(text("SELECT count(*) FROM search_page WHERE document_id = :d"), {"d": d}).scalar() == 3
+    api.post(f"/api/documents/{d}/trash")
+    with SessionLocal() as db:  # deleted for good: its pages go with it
+        from soroka.purge import purge
+        purge(db, db.get(m.Document, d))
+        db.commit()
+        assert db.execute(text("SELECT count(*) FROM search_page WHERE document_id = :d"), {"d": d}).scalar() == 0
+
+
 def test_upload_page_accepts_what_the_server_accepts():
     """The upload page checks files before sending them, with its own copy of the list and the limit (the server
     and the page are built separately); a type added to one side only was refused, or offered and then refused."""

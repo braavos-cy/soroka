@@ -1,14 +1,14 @@
 """search: documents longer than 400,000 characters are indexed again, so the words past that point are found too
-(see soroka.search.MAX_BODY; 2 documents on production, a second or two).
+(see soroka.search.MAX_BODY; 2 documents on production, a second or two). After 0026: indexing writes search_page.
 
-Revision ID: 0026
+Revision ID: 0027
 """
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.orm import Session
 
-revision = "0026"
-down_revision = "0025"
+revision = "0027"
+down_revision = "0026"
 branch_labels = None
 depends_on = None
 

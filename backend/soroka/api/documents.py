@@ -29,9 +29,9 @@ from ..jobs import enqueue_document, enqueue_finalize, enqueue_page, enqueue_rei
 from ..pdfout import has_pdf, write_pdf
 from ..pipeline.control import reject, resume_processing, stop_page, stop_processing_many, worst
 from ..pipeline.recipe import add_version, apply_edit, default_recipe, lock_page, normalize
-from ..search import (HIT_PARTS, NO_TEXT, build_tsquery, current_page_ids, documents_with_page, exact_filters, exact_hit_filter,
-                      headlines_by_part, index_document, locate_hits, merge_hits, phrase_match, rank, reindex_now_or_later,
-                      split_hits)
+from ..search import (HIT_PARTS, MAX_HITS, NO_TEXT, build_tsquery, current_page_ids, documents_with_page, exact_filters,
+                      exact_hit_filter, headlines_by_part, index_document, locate_hits, merge_hits, page_hits, phrase_match,
+                      rank, reindex_now_or_later, split_hits)
 from ..purge import purge
 from ..security import new_token
 from ..storage import storage
@@ -242,9 +242,9 @@ def list_documents(f: DocFilters = Depends(), q: str = "", sort: str = "received
                    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=1000),
                    p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
     qry = f.apply(db, db.query(m.Document))
-    tsq, terms = build_tsquery(db, q) if q.strip() else (None, [])
-    if tsq is not None:  # the pages' text is kept: it tells which page a hit is on (locate_hits)
-        total, docs = _search(qry.options(*_NO_TEXT[1:]), tsq, q, offset, limit)
+    tsq, terms, anyq = build_tsquery(db, q) if q.strip() else (None, [], None)
+    if tsq is not None:
+        total, docs = _search(qry.options(*_NO_TEXT), tsq, anyq, q, offset, limit)
     else:
         qry = qry.options(*_NO_TEXT)
         total = qry.count()
@@ -268,7 +268,7 @@ def list_documents(f: DocFilters = Depends(), q: str = "", sort: str = "received
 RANK_MAX = 300
 
 
-def _search(qry, tsq, q: str, offset: int, limit: int) -> tuple[int, list[tuple[m.Document, list[dict]]]]:
+def _search(qry, tsq, anyq, q: str, offset: int, limit: int) -> tuple[int, list[tuple[m.Document, list[dict]]]]:
     """One page of search results: (total, [(document, its hits)]). Documents holding the words as a phrase come
     first, then those that only hold all the words. Every occurrence comes with the part it was found in (file
     title, context: chat, sender, caption, tags, or text); in each part the whole phrase first, then the places
@@ -279,33 +279,42 @@ def _search(qry, tsq, q: str, offset: int, limit: int) -> tuple[int, list[tuple[
     db = qry.session
     db.execute(text("SET LOCAL enable_seqscan = off"))
     matching = select(m.Document.id).where(m.Document.search_vector.op("@@")(tsq)).scalar_subquery()
-    qry = qry.filter(m.Document.id == func.any(func.array(matching)),
-                     *exact_filters(q))  # "quoted phrases": exact wording
+    # every match once, newest first: how many there are and which are the newest. "Quoted phrases" are checked in
+    # the text itself (exact wording), which reads all of it: once here, not again for the count, ranking and page.
+    ids = [i for i, in qry.filter(m.Document.id == func.any(func.array(matching)), *exact_filters(q))
+           .with_entities(m.Document.id).order_by(m.Document.received_at.desc(), m.Document.id.desc())]
+    total = len(ids)
+    qry = qry.filter(m.Document.id == func.any(literal(ids, ARRAY(Integer))))
     keep = exact_hit_filter(q) or (lambda hit: True)
-    total = qry.count()
     phrase, score = phrase_match(q), rank(tsq)
     if total > RANK_MAX:
         # ranking reads each document's vector (0.1 ms each): with very many matches only the newest RANK_MAX are
         # ranked, the older ones follow by date
-        newest = [i for i, in qry.with_entities(m.Document.id)
-                  .order_by(m.Document.received_at.desc(), m.Document.id.desc()).limit(RANK_MAX)]
-        ranked = m.Document.id == func.any(literal(newest, ARRAY(Integer)))
+        ranked = m.Document.id == func.any(literal(ids[:RANK_MAX], ARRAY(Integer)))
         phrase = None if phrase is None else and_(ranked, phrase)
         score = case((ranked, score), else_=-1)
     order = ([case((phrase, 0), else_=1)] if phrase is not None else []) + [score.desc(), m.Document.received_at.desc(),
                                                                               m.Document.id.desc()]
-    heads = headlines_by_part(tsq, q)  # 3 columns, or 6 when the query also reads as a phrase
+    heads = headlines_by_part(tsq, q)  # title and context: 2 columns, or 4 when the query also reads as a phrase
     rows = qry.add_columns(*heads).order_by(*order).offset(offset).limit(limit).all()
     db.execute(text("RESET enable_seqscan"))  # the rest of the request is planned as usual
+    pages = page_hits(db, [r[0].id for r in rows], anyq, q)
+    np = len(HIT_PARTS)
     docs = []
     for r in rows:
         hits, locators = [], {}
         for n, part in enumerate(HIT_PARTS):
             loose = [x for x in split_hits(r[1 + n]) if keep(x)]
-            whole = split_hits(r[4 + n]) if len(heads) == 6 else []
+            whole = split_hits(r[1 + np + n]) if len(heads) == 2 * np else []
             # each list is in text order, which is what locate_hits needs to tell repeated lines apart
             hits += (locate_hits(r[0], part, whole, locators)
                      + locate_hits(r[0], part, merge_hits(whole, loose)[len(whole):], locators))
+        # the text: page by page, the whole phrase's places first
+        whole_t, loose_t = [], []
+        for page, words, whole in pages.get(r[0].id, []):
+            whole_t += [(page, h) for h in whole]
+            loose_t += [(page, h) for h in merge_hits(whole, [x for x in words if keep(x)])[len(whole):]]
+        hits += [{"where": "text", "text": h, "page": page} for page, h in whole_t[:MAX_HITS] + loose_t[:MAX_HITS]]
         docs.append((r[0], hits))
     return total, docs
 

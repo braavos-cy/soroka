@@ -3,9 +3,11 @@ typo tolerance.
 Russian morphology: the russian snowball stemmer maps договор/договора/договору to one lexeme.
 ё/е: normalized to е on both index and query side. Prefix search: every term is also a prefix (:*)."""
 import bisect
+import hashlib
 import re
 
-from sqlalchemy import func, literal, text
+from sqlalchemy import Integer, case, func, literal, select, text, true, tuple_
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session as DB, defer
 
 from . import models as m
@@ -102,21 +104,18 @@ class _Locator:
 
 
 def locate_hits(doc: m.Document, where: str, hits: list[str], locators: dict | None = None) -> list[dict]:
-    """Adds to every hit where exactly it is, so the UI can open that place:
-    text -> page (index in the current version), context -> field (see document_meta_parts).
-    locators: one dict per document kept across calls, so its text is prepared once, not once per call."""
+    """Adds to every title or context hit where exactly it is, so the UI can open that place: context -> field (see
+    document_meta_parts). Text hits come with their page (page_hits).
+    locators: one dict per document kept across calls, so its metadata is prepared once, not once per call."""
     if not hits:
         return []
     if where == "title":
         return [{"where": "title", "text": h} for h in hits]
     locators = {} if locators is None else locators
     if where not in locators:
-        locators[where] = _Locator(list(enumerate((doc.content or "")[:MAX_BODY].split("\f"))) if where == "text"
-                                   else document_meta_parts(doc))
+        locators[where] = _Locator(document_meta_parts(doc))
     loc = locators[where]
     loc.cursor = 0  # each call's hits are in text order on their own
-    if where == "text":
-        return [{"where": "text", "text": h, "page": loc.find(h)} for h in hits]
     out = []
     for h in hits:
         field = loc.find(h)
@@ -169,6 +168,45 @@ def index_documents(db: DB, docs: list[m.Document]) -> None:
     if words:
         db.execute(text("INSERT INTO search_word(word) SELECT unnest(CAST(:w AS text[])) ON CONFLICT DO NOTHING"),
                    {"w": sorted(words)})
+    index_pages(db, {doc.id: doc.content or "" for doc in docs})
+
+
+# ---------------------------------------------------------------- pages: where in a document the words are
+# Every page of a document's text has its own row in search_page (document, its index in the current version, the
+# page's text as indexed, its words): a search reads hit lines from the few pages of a result that hold the words,
+# not from the whole text (up to 400k characters for each of 20 results took seconds), and the page a hit is on
+# comes with it.
+PAGE_UPSERT = text("""
+    INSERT INTO search_page (document_id, page_no, text, vector)
+    VALUES (:d, :n, :t, to_tsvector('russian', :t) || to_tsvector('english', :t) || to_tsvector('greek', :g))
+    ON CONFLICT (document_id, page_no) DO UPDATE SET text = EXCLUDED.text, vector = EXCLUDED.vector""")
+
+
+def page_rows(content: str) -> dict[int, str]:
+    """A document's text (pages joined by form feeds) -> {page index: the page's text as indexed}, empty pages left
+    out."""
+    return {n: t for n, t in enumerate(prepare(p).strip() for p in content.split("\f")) if t}
+
+
+def index_pages(db, contents: dict[int, str]) -> None:
+    """Writes the documents' page rows (contents: document id -> its text). Pages whose text is unchanged are left
+    as they are (a tag renamed on many documents changes no page)."""
+    if not contents:
+        return
+    old: dict[tuple[int, int], str] = {(d, n): h for d, n, h in db.execute(
+        text("SELECT document_id, page_no, md5(text) FROM search_page WHERE document_id = ANY(:ids)"),
+        {"ids": list(contents)})}
+    upsert, keep = [], set()
+    for d, content in contents.items():
+        for n, t in page_rows(content).items():
+            keep.add((d, n))
+            if old.get((d, n)) != hashlib.md5(t.encode()).hexdigest():
+                upsert.append({"d": d, "n": n, "t": t, "g": t if GREEK.search(t) else ""})
+    gone = [{"d": d, "n": n} for d, n in old if (d, n) not in keep]
+    if gone:
+        db.execute(text("DELETE FROM search_page WHERE document_id = :d AND page_no = :n"), gone)
+    if upsert:
+        db.execute(PAGE_UPSERT, upsert)
 
 
 def _rest_words(body: str, rest: str) -> str:
@@ -347,15 +385,21 @@ def exact_hit_filter(q: str):
 
 
 def build_tsquery(db: DB, q: str):
+    """(the tsquery documents must match, the words to mark, a tsquery matching any one of the words or quoted
+    phrases searched for: the places on a page where some of them stand are hits too)."""
     phrases, q = split_quoted(q)
-    expr, terms = _build_words_tsquery(db, q)
+    expr, terms, wanted = _build_words_tsquery(db, q)
     for words in phrases:  # found through the index by stems; exact_filters then keeps the exact wording
         phrase = " ".join(words).lower()
         tq = (func.phraseto_tsquery(_phrase_config(phrase), literal(phrase)) if len(words) > 1 else
               _any_config(words[0].lower()))
         expr = tq if expr is None else expr.op("&&")(tq)
         terms += words
-    return expr, terms
+        wanted.append(tq)
+    anyq = None
+    for tq in wanted:
+        anyq = tq if anyq is None else anyq.op("||")(tq)
+    return expr, terms, anyq
 
 
 def _build_words_tsquery(db: DB, q: str):
@@ -364,26 +408,34 @@ def _build_words_tsquery(db: DB, q: str):
     meaningful = [(op, term) for op, term in parts if norm(term.lower()) not in stop]
     if any(op != "NOT" for op, _ in meaningful):  # a query made only of such words is searched as typed
         parts = meaningful
-    expr = None
+    expr, wanted = None, []
     for op, term in parts:
         tq = _term_query(db, term)
         if op == "NOT":
             tq = func.tsquery_not(tq)  # the function behind the prefix !! operator
             expr = tq if expr is None else expr.op("&&")(tq)
-        elif expr is None:
+            continue
+        wanted.append(tq)
+        if expr is None:
             expr = tq
         else:
             expr = expr.op("||" if op == "OR" else "&&")(tq)
-    return expr, [t for op, t in parts if op != "NOT"]
+    return expr, [t for op, t in parts if op != "NOT"], wanted
 
 
-# Hit lines per part of a document: the list shows about ten beside a card, and each one costs headline work
+# Hit lines per part of a document (title, context, text; the whole phrase's places and then the others): the list
+# shows about ten beside a card, and each one costs headline work
 MAX_HITS = 10
-# Hit lines come from the start of a long text only: ts_headline reads all it is given, and ranking puts the longest
-# documents first (60 of them with up to 400k characters each took seconds). A document whose words stand only
-# further on is still found and listed, with fewer hit lines.
-HL_CHARS = 30_000
+# The title and context hit lines come from the first HL_CHARS characters of the search text (title, then metadata):
+# only that slice is decompressed, the body after them is not read (its hits come from its pages; read whole, the
+# search text of 20 long documents took 80 ms just to decompress)
+HL_CHARS = 10_000
 HL_OPTS = f"StartSel=\x01,StopSel=\x02,MaxFragments={MAX_HITS},MaxWords=16,MinWords=6,FragmentDelimiter=\x03"
+# text hits: the first HIT_PAGES pages of a document holding the words (those with the whole phrase first), at most
+# PAGE_HITS lines from each
+HIT_PAGES = 4
+PAGE_HITS = 3
+PAGE_HL_OPTS = HL_OPTS.replace(f"MaxFragments={MAX_HITS}", f"MaxFragments={PAGE_HITS}")
 
 
 def split_hits(hl: str | None) -> list[str]:
@@ -392,14 +444,45 @@ def split_hits(hl: str | None) -> list[str]:
 
 
 def headlines_by_part(tsq, q: str = "") -> list:
-    """Three headline columns, one per part of search_text (title, meta, body — see index_document), so every
-    occurrence can say where it was found. When the query can be read as a phrase, three more columns follow with
-    the places of the whole phrase (see merge_hits)."""
-    st = func.coalesce(m.Document.search_text, "")
+    """Two headline columns, for the title and the metadata parts of search_text (see index_document), so every
+    occurrence can say where it was found. When the query can be read as a phrase, two more columns follow with
+    the places of the whole phrase (see merge_hits). The text's hits: page_hits."""
+    head = func.left(func.coalesce(m.Document.search_text, ""), HL_CHARS)
     ptq = phrase_tsquery(q)
     cfg = _phrase_config(q)
-    return [func.ts_headline(cfg, func.left(func.split_part(st, PART, n), HL_CHARS), tq, HL_OPTS)
-            for tq in ([tsq] if ptq is None else [tsq, ptq]) for n in (1, 2, 3)]
+    return [func.ts_headline(cfg, func.split_part(head, PART, n), tq, HL_OPTS)
+            for tq in ([tsq] if ptq is None else [tsq, ptq]) for n in (1, 2)]
+
+
+def page_hits(db: DB, doc_ids: list[int], anyq, q: str = "") -> dict[int, list[tuple[int, list[str], list[str]]]]:
+    """document id -> [(page index, hit lines of the words, hit lines of the whole phrase)] for the first HIT_PAGES
+    pages of each document holding any of the words (pages with the whole phrase first), in page order."""
+    if not doc_ids or anyq is None:
+        return {}
+    ptq, cfg = phrase_tsquery(q), _phrase_config(q)
+    sp = m.SearchPage.__table__
+    docs = func.unnest(literal(doc_ids, ARRAY(Integer))).table_valued("id").render_derived(name="d")
+    # each document's first pages holding the phrase, then those holding any of the words: read in page order
+    # until HIT_PAGES are found, not all of a long document's pages
+    found: dict[int, dict[int, bool]] = {}
+    for tq, is_phrase in ([(ptq, True)] if ptq is not None else []) + [(anyq, False)]:
+        first = (select(sp.c.document_id, sp.c.page_no).where(sp.c.document_id == docs.c.id, sp.c.vector.op("@@")(tq))
+                 .order_by(sp.c.page_no).limit(HIT_PAGES).lateral())
+        for doc, n in db.execute(select(first.c.document_id, first.c.page_no).select_from(docs).join(first, true())):
+            found.setdefault(doc, {}).setdefault(n, is_phrase)
+    keys = [(doc, n) for doc, pages in found.items() for n in sorted(pages, key=lambda n: (not pages[n], n))[:HIT_PAGES]]
+    if not keys:
+        return {}
+    # the lines, only for those pages (the whole phrase's only where it is)
+    words = func.ts_headline(cfg, sp.c.text, anyq, PAGE_HL_OPTS)
+    whole = (case((sp.c.vector.op("@@")(ptq), func.ts_headline(cfg, sp.c.text, ptq, PAGE_HL_OPTS)), else_="")
+             if ptq is not None else literal(""))
+    out: dict[int, list] = {}
+    for doc, n, w, p in db.execute(select(sp.c.document_id, sp.c.page_no, words, whole)
+                                   .where(tuple_(sp.c.document_id, sp.c.page_no).in_(keys))
+                                   .order_by(sp.c.document_id, sp.c.page_no)):
+        out.setdefault(doc, []).append((n, split_hits(w), split_hits(p)))
+    return out
 
 
 def merge_hits(phrase_hits: list[str], loose_hits: list[str]) -> list[str]:
@@ -433,7 +516,7 @@ def phrase_tsquery(q: str):
     return func.phraseto_tsquery(_phrase_config(phrase), literal(phrase))
 
 
-HIT_PARTS = ("title", "context", "text")  # order of headlines_by_part
+HIT_PARTS = ("title", "context")  # order of headlines_by_part
 
 
 def rank(tsq):
