@@ -2,10 +2,10 @@ import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useM
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import { errText, useT } from '../i18n'
-import { folderPath, useStore } from '../store'
-import { FileName, fmtBytes, fmtDate, PageThumb, TagAdder, TagChips, TierBadge } from '../components/Pickers'
+import { folderPath, folderTree, useStore } from '../store'
+import { FileName, FolderSelect, fmtBytes, fmtDate, PageThumb, TagAdder, TagChips, TierBadge } from '../components/Pickers'
 import { Menu, pressable, Select, useDialog } from '../components/ui'
-import { AlertTriangle, ArchiveRestore, ArrowDown, Info, ArrowLeft, ArrowUp, Check, CheckCheck, Clock, Crop, Download, FolderSearch, Grid3x3, History, Layers2, Loader2, MoreHorizontal, Redo2, RefreshCw, RotateCcw, RotateCw, Trash2, Undo2 } from 'lucide-react'
+import { AlertTriangle, ArchiveRestore, ArrowDown, Info, ArrowLeft, ArrowUp, Check, CheckCheck, Clock, Crop, Download, Folder as FolderIcon, FolderInput, FolderX, FolderSearch, Grid3x3, History, Layers2, Loader2, MoreHorizontal, Redo2, RefreshCw, RotateCcw, RotateCw, Trash2, Undo2, ZoomIn, ZoomOut } from 'lucide-react'
 
 // the crop / mesh editors: loaded the first time one is opened
 const CropEditor = lazy(() => import('../components/PageEditors').then((m) => ({ default: m.CropEditor })))
@@ -141,7 +141,8 @@ export default function DocumentView() {
   const patchChain = useRef<Promise<unknown>>(Promise.resolve())
   const patchSeq = useRef(0)
   const patch = (body: any) => {
-    setDoc((d: any) => d && { ...d, ...(body.tag_ids ? { tags: body.tag_ids } : {}), ...(body.title != null ? { title: body.title } : {}) })
+    setDoc((d: any) => d && { ...d, ...(body.tag_ids ? { tags: body.tag_ids } : {}), ...(body.title != null ? { title: body.title } : {}),
+      ...(body.folder_id ? { folder_id: body.folder_id } : body.clear_folder ? { folder_id: null } : {}) })
     lastDoc.current = null // what is shown is no longer the last answer: the next one is applied even if unchanged
     const n = ++patchSeq.current, docId = id
     patchChain.current = patchChain.current.then(async () => {
@@ -205,6 +206,14 @@ export default function DocumentView() {
     if (k === 'trash') toTrash()
     if (k === 'purge') purge()
   }
+  // filing a document just checked, without going back to the list (it used to take: back, select, "В папку…")
+  const moveTo = (f: number | null) => {
+    if (f === (doc.folder_id ?? null)) return
+    patch(f ? { folder_id: f } : { clear_folder: true })
+    toast(t('moved_to_folder').replace('{name}', f ? folderPath(folders, f) : t('not_in_folders')))
+  }
+  const folderItems = [{ key: 'none', label: t('not_in_folders'), indent: 0, icon: <FolderX size={14} /> },
+    ...folderTree(folders).map((f) => ({ key: String(f.id), label: f.name, indent: f.depth, icon: <FolderIcon size={14} /> }))]
   const multi = doc.pages.length > 1
   // a plain-text file shows its text in the main view: no separate Text tab (a link to it opens Info)
   const plainText = page?.kind === 'text'
@@ -228,6 +237,11 @@ export default function DocumentView() {
         <div className="dh-row">
           <button className="icon" onClick={goBack} title={t('back')}><ArrowLeft size={18} /></button>
           {!locked && <button className="icon" onClick={() => showPlace()} title={t('show_in_folders') + ': ' + (doc.folder_id ? folderPath(folders, doc.folder_id) : t('no_folder'))}><FolderSearch size={16} /></button>}
+          {/* the folder it is in, as a chip that moves it (on a phone: the icon alone, the name is in Info) */}
+          {!locked && <Menu icon={<FolderInput size={15} />} className="dh-folder" align="left" searchable
+            label={doc.folder_id ? folders.find((f) => f.id === doc.folder_id)?.name : t('not_in_folders')}
+            title={t('move_to') + ' — ' + (doc.folder_id ? folderPath(folders, doc.folder_id) : t('not_in_folders'))}
+            items={folderItems} onSelect={(k) => moveTo(k === 'none' ? null : Number(k))} />}
           {/* an empty title is not saved: clearing is only to type a new one */}
           {locked ? <TitleShow title={doc.title} /> : <>
             <TitleInput title={doc.title} onSave={(v) => patch({ title: v })} />
@@ -280,7 +294,7 @@ export default function DocumentView() {
             {tabs.map((k) => <button key={k} className={shownTab === k ? 'active' : ''} onClick={() => setTab(k)}>{t(k)}</button>)}
           </div>
           {shownTab === 'pipeline' && page && !locked && <PipelinePanel page={page} edit={edit} post={post} setMode={setMode} mode={mode} setPreview={setPreview} />}
-          {shownTab === 'info' && <InfoPanel doc={doc} q={q} focus={focus} page={page} pageNo={(doc.pages?.length || 0) > 1 ? pageIdx + 1 : null} />}
+          {shownTab === 'info' && <InfoPanel doc={doc} onFolder={locked ? undefined : moveTo} q={q} focus={focus} page={page} pageNo={(doc.pages?.length || 0) > 1 ? pageIdx + 1 : null} />}
           {shownTab === 'text' && page &&<div className="page-pad"><div className="pre">{page.text ? <Marked text={page.text} q={q} scroll at={at} /> : t('no_text')}</div></div>}
         </div>
       </div>
@@ -521,6 +535,7 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
   useEffect(() => setWantOriginal(false), [page.id])
   const loadOriginal = () => setWantOriginal(true)
   const altHeld = useAltHeld()
+  const zoom = usePageZoom(page.id)
   useEffect(() => {
     setStructure(null)
     // the OCR words: for the selectable text layer, and with a search for marking the matches
@@ -548,10 +563,11 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
   const hold = (on: boolean) => (e: React.PointerEvent) => { e.preventDefault(); setComparing(on) }
   return (
     <div className="canvas-col">
+    <div ref={zoom.box} className={'zoom-box' + (zoom.scale ? ' zoomed' : '')} onDoubleClick={zoom.onDoubleClick}>
     <div className={'imgwrap' + (altHeld ? ' alt-drag' : '')} style={{ transform: tf, transition: 'transform .15s' }}>
       {/* once fetched, both images stay loaded, so switching back and forth is instant */}
-      <img key={'r' + page.id} src={page.render_url} alt="" style={comparing ? { display: 'none' } : undefined} />
-      {page.original_url && (wantOriginal || comparing) && <img key={'o' + page.id} src={page.original_url} alt="" style={comparing ? undefined : { display: 'none' }} />}
+      <img ref={zoom.img} key={'r' + page.id} src={page.render_url} alt="" onLoad={zoom.measure} style={{ ...zoom.imgStyle, ...(comparing ? { display: 'none' } : {}) }} />
+      {page.original_url && (wantOriginal || comparing) && <img key={'o' + page.id} src={page.original_url} alt="" style={{ ...zoom.imgStyle, ...(comparing ? {} : { display: 'none' }) }} />}
       {!comparing && structure && hits.length > 0 && (
         <svg viewBox={`0 0 ${structure.width} ${structure.height}`} preserveAspectRatio="none">
           {hits.map((w: any, i: number) => <rect key={i} className="hl" x={w.box[0] - 2} y={w.box[1] - 2} width={w.box[2] + 4} height={w.box[3] + 4} rx={3} />)}
@@ -562,6 +578,13 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
       {page.status === 'queued' && <div className="canvas-busy"><Clock size={14} /> {t('page_queued')}</div>}
       {['stopped', 'excluded'].includes(page.status) && <div className="canvas-busy">{t(page.status)}</div>}
     </div>
+    </div>
+      <div className="canvas-tools">
+      <div className="seg zoom-ctl">
+        <button title={t('zoom_out')} disabled={!zoom.scale} onClick={() => zoom.step(-1)}><ZoomOut size={15} /></button>
+        <button className="zoom-pct" title={zoom.scale ? t('zoom_fit') : t('zoom_100')} onClick={zoom.toggle}>{zoom.scale ? `${Math.round(zoom.scale * 100)}%` : t('zoom_fit_short')}</button>
+        <button title={t('zoom_in')} disabled={(zoom.scale ?? 0) >= ZOOM_MAX} onClick={() => zoom.step(1)}><ZoomIn size={15} /></button>
+      </div>
       {page.original_url && !original && (
         <button className={'compare-btn' + (comparing ? ' active' : '')} title={t('compare_hint')}
           onPointerEnter={loadOriginal} onFocus={loadOriginal}
@@ -572,8 +595,111 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
           <Layers2 size={15} /> {t('compare')}
         </button>
       )}
+      </div>
     </div>
   )
+}
+
+const ZOOM_MAX = 4 // 400% of the page image's own pixels
+const ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3, 4]
+
+/** Zoom of the page image (an A4 page was shown at about a third of its size: small print could not be read).
+ *  scale: page pixels per image pixel, null = fit to the space (the default for every page). Buttons, Ctrl+wheel and
+ *  pinch on a touch screen zoom, around the pointer / the fingers; a double click or the % button switches between
+ *  fit and 100%. Zoomed, the page scrolls in its own box (one finger or the wheel moves it). The text layer, the
+ *  search marks and the editors' overlays are laid over the image in its own proportions, so they follow. */
+function usePageZoom(pageId: number) {
+  const [scale, setScale] = useState<number | null>(null)
+  // the elements as state: they are replaced when the view switches to an editor and back, and the listeners and
+  // the size observer must follow
+  const [boxEl, setBoxEl] = useState<HTMLDivElement | null>(null)
+  const [imgEl, setImgEl] = useState<HTMLImageElement | null>(null)
+  const box = useRef<HTMLDivElement | null>(null), img = useRef<HTMLImageElement | null>(null)
+  box.current = boxEl; img.current = imgEl
+  const fit = useRef(1) // the scale "fit" amounts to, measured while fitted
+  const anchor = useRef<{ x: number; y: number; cx: number; cy: number } | null>(null) // keep this point in place
+  const cur = useRef(scale)
+  cur.current = scale
+  useEffect(() => setScale(null), [pageId])
+  const measure = useCallback(() => {
+    const el = img.current
+    if (el?.naturalWidth && cur.current === null && el.clientWidth) fit.current = el.clientWidth / el.naturalWidth
+  }, [])
+  useEffect(() => {
+    if (!imgEl) return
+    const ro = new ResizeObserver(measure)
+    ro.observe(imgEl)
+    return () => ro.disconnect()
+  }, [measure, imgEl])
+  /** zoom to `s` keeping the point at (cx, cy) of the box (default: its centre) where it is */
+  const zoomTo = useCallback((s: number, cx?: number, cy?: number) => {
+    const b = box.current, el = img.current
+    if (!b || !el?.naturalWidth) return
+    const now = cur.current ?? fit.current
+    const next = Math.min(ZOOM_MAX, s)
+    const r = b.getBoundingClientRect()
+    const px = cx ?? r.width / 2, py = cy ?? r.height / 2
+    // the point under (px, py) in image pixels, before the change
+    const ir = el.getBoundingClientRect()
+    anchor.current = { x: (r.left + px - ir.left) / now, y: (r.top + py - ir.top) / now, cx: px, cy: py }
+    setScale(next <= fit.current * 1.02 ? null : next)
+  }, [])
+  useLayoutEffect(() => {
+    const a = anchor.current, b = box.current, el = img.current
+    anchor.current = null
+    if (!a || !b || !el) return
+    const s = scale ?? fit.current
+    const r = b.getBoundingClientRect(), ir = el.getBoundingClientRect()
+    // where that point is now, relative to the box: scrolled back under the pointer
+    b.scrollLeft += ir.left + a.x * s - (r.left + a.cx)
+    b.scrollTop += ir.top + a.y * s - (r.top + a.cy)
+  }, [scale])
+  const step = (dir: 1 | -1) => {
+    const now = cur.current ?? fit.current
+    const next = dir > 0 ? ZOOM_STEPS.find((z) => z > now * 1.01) ?? ZOOM_MAX : [...ZOOM_STEPS].reverse().find((z) => z < now * 0.99) ?? fit.current
+    zoomTo(Math.max(next, dir < 0 ? 0 : fit.current))
+  }
+  const toggle = () => zoomTo(cur.current === null ? Math.max(1, fit.current * 2) : fit.current)
+  const onDoubleClick = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('.text-layer span, button')) return // a word: double click selects it
+    const r = box.current!.getBoundingClientRect()
+    zoomTo(cur.current === null ? Math.max(1, fit.current * 2) : fit.current, e.clientX - r.left, e.clientY - r.top)
+  }
+  // Ctrl+wheel (and a trackpad pinch, which the browser sends as one) and two-finger pinch: listeners that may cancel
+  // the browser's own zoom of the whole page
+  useEffect(() => {
+    const b = boxEl
+    if (!b) return
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return
+      e.preventDefault()
+      const r = b.getBoundingClientRect()
+      zoomTo((cur.current ?? fit.current) * Math.exp(-e.deltaY / 300), e.clientX - r.left, e.clientY - r.top)
+    }
+    let pinch: { d: number; s: number } | null = null
+    const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY)
+    const start = (e: TouchEvent) => { if (e.touches.length === 2) pinch = { d: dist(e.touches), s: cur.current ?? fit.current } }
+    const move = (e: TouchEvent) => {
+      if (!pinch || e.touches.length !== 2) return
+      e.preventDefault()
+      const r = b.getBoundingClientRect()
+      const mx = (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left, my = (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top
+      zoomTo(pinch.s * dist(e.touches) / pinch.d, mx, my)
+    }
+    const end = (e: TouchEvent) => { if (e.touches.length < 2) pinch = null }
+    b.addEventListener('wheel', wheel, { passive: false })
+    b.addEventListener('touchstart', start, { passive: true })
+    b.addEventListener('touchmove', move, { passive: false })
+    b.addEventListener('touchend', end)
+    b.addEventListener('touchcancel', end)
+    return () => {
+      b.removeEventListener('wheel', wheel); b.removeEventListener('touchstart', start); b.removeEventListener('touchmove', move)
+      b.removeEventListener('touchend', end); b.removeEventListener('touchcancel', end)
+    }
+  }, [zoomTo, boxEl])
+  const natural = imgEl?.naturalWidth || 0
+  const imgStyle: React.CSSProperties = scale && natural ? { width: Math.round(natural * scale), maxWidth: 'none', maxHeight: 'none' } : {}
+  return { scale, box: setBoxEl, img: setImgEl, measure, step, toggle, onDoubleClick, imgStyle }
 }
 
 // ---------------------------------------------------------------- pipeline panel
@@ -939,7 +1065,8 @@ function langNames(t: (k: string) => string, codes: string): string {
   return codes.split(/[,+ ]+/).filter(Boolean).map((c) => { const n = t('langname_' + c); return n === 'langname_' + c ? c : n }).join(', ')
 }
 
-function InfoPanel({ doc, q = '', focus = '', page, pageNo = null }: { doc: any; q?: string; focus?: string; page?: any; pageNo?: number | null }) {
+function InfoPanel({ doc, onFolder, q = '', focus = '', page, pageNo = null }: { doc: any; onFolder?: (f: number | null) => void; q?: string; focus?: string; page?: any; pageNo?: number | null }) {
+  const { folders } = useStore()
   const { t } = useT()
   const ev = doc.event
   // the field or message a search occurrence pointed to: marked and scrolled into view
@@ -950,6 +1077,8 @@ function InfoPanel({ doc, q = '', focus = '', page, pageNo = null }: { doc: any;
     <div className="page-pad col" ref={box}>
       <div className="kv">
         <span>{t('source')}</span><span>{t('source_' + doc.source)}</span>
+        <span>{t('folder')}</span>{onFolder ? <span><FolderSelect allowEmpty value={doc.folder_id ?? null} onChange={onFolder} /></span>
+          : <span>{doc.folder_id ? folderPath(folders, doc.folder_id) : t('not_in_folders')}</span>}
         <span>{t('uploaded')}</span><span>{fmtDate(doc.received_at, true)}</span>
         <span>{t('modified')}</span><span>{fmtDate(doc.updated_at, true)}</span>
         <span>{t('status')}</span><span>{t(doc.status === 'rejected' ? 'status_rejected' : doc.status)}{doc.status_detail && doc.status !== 'ready' && <span className="muted small"> · {doc.status_detail}</span>}</span>

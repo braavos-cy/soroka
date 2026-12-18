@@ -695,3 +695,17 @@ td.nowrap { white-space: nowrap; }
 details.tech { margin-top: 2px; }
 details.tech > summary { cursor: pointer; width: max-content; list-style-position: inside; }
 details.tech[open] > summary { margin-bottom: 4px; }
+/* page zoom (DocumentView usePageZoom): fitted by default; zoomed, the page scrolls in its own box. Pinching it zooms
+   the page, not the whole app */
+.zoom-box { max-width: 100%; display: flex; justify-content: center; touch-action: pan-x pan-y; }
+.zoom-box.zoomed { display: block; width: 100%; height: calc(100vh - 170px); overflow: auto; text-align: center; overscroll-behavior: contain; }
+.zoom-box.zoomed .imgwrap { max-width: none; text-align: left; }
+.canvas-col .canvas-tools { margin-top: auto; align-self: flex-end; position: sticky; bottom: 0; z-index: 2; display: flex; gap: 6px; align-items: center; }
+.canvas-tools > * { box-shadow: var(--shadow); }
+.canvas-tools .compare-btn { margin-top: 0; position: static; }
+.zoom-ctl { background: var(--panel); border-radius: 4px; }
+.zoom-ctl .zoom-pct { min-width: 64px; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) { .zoom-box.zoomed { height: 72dvh; } }
+/* the document's folder in its header (DocumentView): a short chip; on a phone the icon alone */
+.dh-folder .dd-val { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) { .dh-folder .dd-val, .dh-folder .dd-caret { display: none; } }
