@@ -28,7 +28,7 @@ from .. import models as m
 from ..config import settings
 from ..db import SessionLocal
 from ..formats import sniff
-from ..jobs import enqueue_page
+from ..jobs import enqueue_page, page_job_started
 from ..search import documents_with_page
 from ..storage import storage
 from . import cv as C
@@ -37,7 +37,7 @@ from . import docorient as R
 from . import ocr as O
 from . import pagemodel as PM
 from .control import finalize_document, force_saved, halted, marked_non_document, worst
-from .recipe import STAGES, add_version, normalize, stage_index
+from .recipe import STAGES, add_version, lock_page, normalize, stage_index
 from .sources import (ImageTooLarge, ImageUnreadable, OfficeConversionFailed, decode_image, decode_text, encode_image,
                       image_frame_count, office_to_pdf, pdf_page_images, pdf_page_kinds, pdf_page_words,
                       render_pdf_page, render_pdf_scan)
@@ -192,11 +192,14 @@ class PageRun:
         # ones (removed only once the new ones are committed: a failed run keeps the page's last good result)
         self.written: list[str] = []
         self.garbage: list[str] = []
+        self.replaced = False  # replace_files was called: the run writes all four keys of the page
+        self.files_at_start = {page.render_key, page.thumb_key, page.text_pdf_key, page.words_key} - {None}
         self.pending_candidates: dict[str, list[m.StageCandidate]] = {}
 
     def replace_files(self, page: m.Page) -> None:
         """The page's current output files are about to be replaced: delete them once this run is committed (or
         now, when this very run wrote them, e.g. the first OCR pass before a consistency re-run)."""
+        self.replaced = True
         for k in (page.render_key, page.thumb_key, page.text_pdf_key, page.words_key):
             if not k:
                 continue
@@ -282,10 +285,15 @@ def process_page(db, page: m.Page, from_stage: str = "quality", forced: bool = F
             # first, see add_version): an edit (or another job for this page) waits, and one that came in while this
             # run worked is seen. Two runs of one page (two quick edits) used to both commit, the older one last:
             # the newer edit was lost, or both added the same recipe version number and the page failed.
-            current = db.execute(sa_text("SELECT current_recipe_id FROM page WHERE id = :i FOR UPDATE"),
-                                 {"i": page.id}).scalar()
+            current, *files = db.execute(sa_text(
+                "SELECT current_recipe_id, render_key, thumb_key, text_pdf_key, words_key FROM page WHERE id = :i "
+                "FOR UPDATE"), {"i": page.id}).one()
         if current != run.recipe_id:
             raise _Superseded()
+        if run.replaced:
+            # files another run of this page committed while this one worked (a second job of the same recipe):
+            # replaced by this run's, they are garbage too (garbage was taken from the page as this run loaded it)
+            run.garbage += [k for k in files if k and k not in run.files_at_start and k not in run.written]
         run.write_candidates()
         page.stages = run.stages
         if json.dumps(run.recipe, sort_keys=True) != run.old_recipe:
@@ -306,8 +314,17 @@ def process_page(db, page: m.Page, from_stage: str = "quality", forced: bool = F
         db.rollback()
         log.exception("page %s failed", page.id)
         _drop_written(run)
-        page = db.get(m.Page, page.id)
+        page_id = page.id
+        lock_page(db, page_id)  # like a commit of a result: one committed meanwhile is seen
+        page = db.get(m.Page, page_id, populate_existing=True)
         if page is None:  # deleted meanwhile (its document was purged)
+            return
+        if run is not None and (page.current_recipe_id != run.recipe_id or (
+                {page.render_key, page.thumb_key, page.text_pdf_key, page.words_key} - {None}) != run.files_at_start):
+            # a newer edit is being rendered, or another run of this page committed its result meanwhile: the
+            # failure of this older run must not mark that page failed
+            db.rollback()
+            log.info("page %s: this run failed, but the page has moved on; its state is kept", page_id)
             return
         page.status, page.tier = "error", "low"
         page.error = failure_code(e) or f"{e}\n{traceback.format_exc()[-1500:]}"
@@ -1244,8 +1261,10 @@ def process_document(document_id: int) -> None:
                 p.status = "queued"
             db.commit()
             for i, p in enumerate(todo):
-                # a long document should not hold up live ingest: beyond the first pages it goes to the backlog
-                prio = doc.queue if i < 4 else "low"
+                # a long document should not hold up live ingest: beyond the first pages it waits behind pages
+                # just received (high), but not behind the bulk backlog (low), where the rest of a 6-page letter
+                # waited as long as an import of thousands of pages took. A bulk document stays in the backlog.
+                prio = doc.queue if i < 4 or doc.queue == "low" else "default"
                 enqueue_page(p.id, "quality", prio)
         except Exception as e:  # noqa: BLE001
             db.rollback()
@@ -1263,6 +1282,7 @@ def process_document(document_id: int) -> None:
 
 def process_page_job(page_id: int, from_stage: str) -> None:
     """Whether the page was force-saved is read from its documents (force_saved), not passed with the job."""
+    page_job_started(page_id)  # before the page is read (see enqueue_page)
     db = SessionLocal()
     try:
         p = db.get(m.Page, page_id)

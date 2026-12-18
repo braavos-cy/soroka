@@ -137,6 +137,43 @@ def sweep_orphan_originals(db: DB, min_age: float = ORPHAN_MIN_AGE) -> int:
     return n
 
 
+_RUN_FILE = re.compile(r"(render|thumb|text|words)-[0-9a-f]{8}\.(jpg|png|pdf|json)")  # as page runs name them
+
+
+def sweep_orphan_page_files(db: DB, min_age: float = ORPHAN_MIN_AGE) -> int:
+    """Delete a page's output files (render, thumbnail, text layer, words: as page runs name them) that the page no
+    longer names, once older than `min_age`. A run killed before its commit (out of memory, the job timeout, a
+    deploy) left its files for good: they went only with the page. A run lasts at most an hour (the job timeout) and
+    writes new files only, so a day-old file the page does not name is not one about to be committed. Left alone:
+    pages without a row, files named otherwise (originals, the original's thumbnail), and everything when more than
+    a fifth of the old files would go (the files and the database do not belong together). Returns the number
+    deleted."""
+    root, cutoff = storage().path("pages"), time.time() - min_age
+    old: dict[int, list[str]] = {}
+    n_old = 0
+    for d in (root.iterdir() if root.is_dir() else []):
+        if not (d.name.isdigit() and d.is_dir()):
+            continue
+        for p in d.iterdir():
+            try:
+                if _RUN_FILE.fullmatch(p.name) and p.stat().st_mtime < cutoff:
+                    old.setdefault(int(d.name), []).append(f"pages/{d.name}/{p.name}")
+                    n_old += 1
+            except FileNotFoundError:
+                pass
+    named = _page_files(db, list(old))
+    orphans = [k for pid, keys in old.items() if pid in named for k in keys if k not in named[pid]]
+    if not orphans:
+        return 0
+    if len(orphans) > max(ORPHAN_MAX, n_old // 5):
+        log.error("%d of %d old page files are not named by their page: none deleted (files and database do not "
+                  "match?)", len(orphans), n_old)
+        return 0
+    for k in orphans:
+        storage().delete(k)
+    return len(orphans)
+
+
 EMPTY_EVENT_MIN_AGE = 24 * 3600  # seconds: a bot's reaction and the chat's context arrive within minutes
 
 
@@ -151,6 +188,16 @@ def purge_empty_events(db: DB, min_age: float = EMPTY_EVENT_MIN_AGE) -> int:
         "AND NOT EXISTS (SELECT 1 FROM file_original f WHERE f.ingest_event_id = e.id)"), {"age": min_age}).rowcount
     db.commit()
     return n
+
+
+def _page_files(db: DB, page_ids: list[int]) -> dict[int, set[str]]:
+    """page id -> the files the page names, for those of these pages that have a row."""
+    out = {}
+    for i in range(0, len(page_ids), 1000):
+        for pid, *keys in db.query(m.Page.id, m.Page.render_key, m.Page.thumb_key, m.Page.text_pdf_key,
+                                   m.Page.words_key, m.Page.original_key).filter(m.Page.id.in_(page_ids[i:i + 1000])):
+            out[pid] = set(keys) - {None}
+    return out
 
 
 def _referenced(db: DB, blobs: dict[str, str]) -> set[str]:

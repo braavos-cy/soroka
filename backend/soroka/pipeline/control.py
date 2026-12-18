@@ -12,7 +12,7 @@ from .. import appsettings
 from .. import models as m
 from .. import reactions
 from ..db import SessionLocal, now
-from ..jobs import enqueue_document, enqueue_page
+from ..jobs import enqueue_document, enqueue_page, forget_waiting_page_jobs
 from ..search import NO_TEXT, current_page_ids, documents_with_page, index_document
 from .recipe import normalize
 
@@ -139,9 +139,13 @@ def _cancel_jobs(page_ids: set[int], doc_ids: set[int] = frozenset()) -> None:
                     send_stop_job_command(redis(), job.id)
             except Exception:  # noqa: BLE001 - the job may have finished meanwhile
                 log.warning("could not stop job %s", job_id, exc_info=True)
+    forget_waiting_page_jobs(page_ids)  # their marks: the next request (a restore, a resume) queues them again
 
 
-ORPHAN_AFTER = timedelta(minutes=5)
+# a running job's entry in the started registry lives 90 s past its last heartbeat (every 30 s, RQ 2): a page
+# processing for longer than this with no entry has no live job. It was 5 minutes: with the scheduler's round, a page
+# whose worker died showed "processing" for ~6 minutes with nothing running before it was queued again.
+ORPHAN_AFTER = timedelta(minutes=2)
 
 
 def fail_orphaned_pages(db) -> int:
@@ -172,7 +176,7 @@ def fail_orphaned_pages(db) -> int:
         p.status = "queued"
     db.commit()
     for p in retry:
-        enqueue_page(p.id, "quality", "default")
+        enqueue_page(p.id, "quality", "default", force=True)  # no job runs it (any mark left is stale)
     failed = [p for p in orphans if p not in retry]
     doc_ids = set()
     for p in failed:
@@ -251,7 +255,7 @@ def requeue_lost_jobs(db) -> int:
     n = 0
     for pid in sorted(lost_pages):
         log.warning("page %s: queued without a job, queued again", pid)
-        enqueue_page(pid, "quality", "default")
+        enqueue_page(pid, "quality", "default", force=True)
         n += 1
     for d in split_lost:
         # a split that kills its worker every time (a file that crashes the decoder) is tried twice a day at most

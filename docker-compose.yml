@@ -56,6 +56,7 @@ services:
     # (and so are the math libraries: by default each would start a thread per core in every worker)
     environment:
       TESSERACT_THREADS: "1"
+      OMP_THREAD_LIMIT: "1"  # Tesseract's own limit (soroka reads TESSERACT_THREADS; this covers any other caller)
       OMP_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"

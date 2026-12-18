@@ -12,6 +12,10 @@ import numpy as np
 
 from ..config import settings
 
+# Tesseract starts a thread per core unless told otherwise (OMP_NUM_THREADS is not enough): with a worker per core
+# that is 40x slower (a page in 203 s instead of 5 s). Set in this process's environment, so that every Tesseract
+# started from it has the limit, not only the calls made through _run (a helper, an eval or debug script).
+os.environ.setdefault("OMP_THREAD_LIMIT", str(settings().tesseract_threads))
 ENV = {**os.environ, "OMP_THREAD_LIMIT": str(settings().tesseract_threads)}
 CYR = re.compile(r"[А-Яа-яЁё]")
 LAT = re.compile(r"[A-Za-z]")

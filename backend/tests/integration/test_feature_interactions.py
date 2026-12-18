@@ -306,6 +306,49 @@ def test_an_edit_during_a_page_run_neither_waits_nor_fails(api, monkeypatch):
     assert versions == sorted(set(versions))
 
 
+def test_two_runs_of_a_page_at_once_leave_one_result_and_no_files(api, monkeypatch):
+    """Two jobs of one page at the same time (two Reprocess clicks, several workers): the second to commit used to
+    leave the first one's files on disk for good; and an older run that failed after a newer one committed marked a
+    good page failed."""
+    import threading
+
+    from soroka.pipeline import runner
+    from soroka.storage import storage
+
+    [d] = api.upload([("twice.jpg", document_photo(15))])
+    run_jobs()
+    pid = api.doc(d)["pages"][0]["id"]
+    slow, inside, go, first, fail = runner._consistency_stage, threading.Event(), threading.Event(), [], []
+
+    def consistency(db, *a):
+        out = slow(db, *a)
+        if not first:  # the first run waits here until the second one has committed
+            first.append(1)
+            inside.set()
+            assert go.wait(120)
+            if fail:
+                raise RuntimeError("tesseract timed out")
+        return out
+
+    monkeypatch.setattr(runner, "_consistency_stage", consistency)
+    for failing in (False, True):
+        first.clear(), inside.clear(), go.clear()
+        fail[:] = [1] if failing else []
+        older = threading.Thread(target=runner.process_page_job, args=(pid, "ocr"))
+        older.start()
+        assert inside.wait(120)
+        runner.process_page_job(pid, "ocr")  # the newer run, of the same recipe: commits first
+        go.set()
+        older.join()
+        page = api.page(pid)
+        assert page["status"] == "ready", page.get("error")
+        with SessionLocal() as db:
+            pg = db.get(m.Page, pid)
+            named = {pg.render_key, pg.thumb_key, pg.text_pdf_key, pg.words_key} - {None}
+        on_disk = {f"pages/{pid}/{f.name}" for f in storage().path(f"pages/{pid}").iterdir()}
+        assert on_disk == named, failing
+
+
 def test_lookup_indexes_exist():
     with engine.connect() as c:
         names = {r[0] for r in c.execute(text("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"))}

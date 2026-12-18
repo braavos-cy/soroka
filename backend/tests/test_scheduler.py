@@ -80,3 +80,38 @@ def test_orphan_sweep_deletes_nothing_when_files_and_database_do_not_match(monke
     monkeypatch.setattr(purge, "lock_originals", lambda db, shas: None)
     assert purge.sweep_orphan_originals(_DB()) == 0
     assert all(storage().exists(f"originals/{s[:2]}/{s}") for s in shas)
+
+
+def _page_file(key: str, age_hours: float) -> str:
+    from soroka.storage import storage
+    p = storage().path(key)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x")
+    t = time.time() - age_hours * 3600
+    os.utime(p, (t, t))
+    return key
+
+
+def test_page_files_of_runs_that_never_committed_are_swept_when_old(monkeypatch):
+    """A run killed before its commit left render / thumb / text / words files the page does not name: deleted once a
+    day old. The page's own files, young ones, other names and pages without a row stay."""
+    from soroka import purge
+    from soroka.storage import storage
+    base = 990000
+    named = {_page_file(f"pages/{base}/render-aaaaaaaa.jpg", 30), _page_file(f"pages/{base}/words-aaaaaaaa.json", 30),
+             _page_file(f"pages/{base}/original.png", 30)}
+    lost = [_page_file(f"pages/{base}/render-bbbbbbbb.jpg", 30), _page_file(f"pages/{base}/thumb-bbbbbbbb.jpg", 30),
+            _page_file(f"pages/{base}/text-bbbbbbbb.pdf", 30), _page_file(f"pages/{base}/words-bbbbbbbb.json", 30)]
+    kept = [_page_file(f"pages/{base}/render-cccccccc.jpg", 2),  # a run may still be working on it
+            _page_file(f"pages/{base}/original-thumb.jpg", 30),
+            _page_file(f"pages/{base + 1}/render-dddddddd.jpg", 30)]  # no page row
+    rows = {base: named}
+    monkeypatch.setattr(purge, "_page_files", lambda db, ids: {i: rows[i] for i in ids if i in rows})
+    assert purge.sweep_orphan_page_files(_DB()) == 4
+    assert not any(storage().exists(k) for k in lost)
+    assert all(storage().exists(k) for k in [*named, *kept])
+    # most old files unnamed (the wrong database): nothing deleted
+    lost = [_page_file(f"pages/{base}/render-{i:08x}.jpg", 30) for i in range(purge.ORPHAN_MAX + 1)]
+    assert purge.sweep_orphan_page_files(_DB()) == 0
+    assert all(storage().exists(k) for k in lost)
+

@@ -19,7 +19,7 @@ from .db import SessionLocal, now
 from .ingest import InFile, IngestMeta, IngestRejected, ensure_folder_path, ingest
 from .pipeline import handwriting
 from .pipeline.control import fail_orphaned_pages, requeue_lost_jobs
-from .purge import purge, purge_empty_events, sweep_orphan_originals
+from .purge import purge, purge_empty_events, sweep_orphan_originals, sweep_orphan_page_files
 from .search import prune_vocabulary
 from .storage import storage
 
@@ -197,6 +197,9 @@ def _hourly() -> None:
         if n := sweep_orphan_originals(db):
             log.info("removed %d stored originals no file row names (an ingest that failed)", n)
     with SessionLocal() as db:
+        if n := sweep_orphan_page_files(db):
+            log.info("removed %d page files of runs that stopped before saving their result", n)
+    with SessionLocal() as db:
         if n := purge_empty_events(db):
             log.info("removed %d ingest events with no document and no file", n)
     if n := cleanup_stale_uploads():
@@ -207,10 +210,14 @@ def _hourly() -> None:
         log.info("removed %d imported files older than %d days from import/_done", n, IMPORT_DONE_DAYS)
 
 
-def _lost_work() -> None:
+def _orphaned_pages() -> None:
     with SessionLocal() as db:
         if n := fail_orphaned_pages(db):
             log.warning("%d page(s) left processing by a job that died marked failed", n)
+
+
+def _lost_work() -> None:
+    with SessionLocal() as db:
         if n := requeue_lost_jobs(db):
             log.warning("%d page(s) / document(s) waiting for a job that did not exist queued again", n)
 
@@ -230,8 +237,10 @@ def _with_db(fn):
 # (task, every how many seconds). Each runs on its own, with its own database session: one that fails no longer
 # skips the others for that round (a file vanishing from the import directory stopped the connector check and
 # retention), and one that fails is not tried again before its interval (a failing retention ran every 30 s).
-TASKS = [(_with_db(watch_import_dir), 0), (_with_db(connector_health), 0), (_lost_work, 120), (_hourly, 3600),
-         (_vocabulary, 24 * 3600), (_with_db(handwriting.tick), 60)]
+# Pages whose job died are looked for every minute (cheap: only pages processing for 2 minutes are looked up); jobs
+# lost from the queues every 2 (that reads every waiting job when pages have been queued a while).
+TASKS = [(_with_db(watch_import_dir), 0), (_with_db(connector_health), 0), (_orphaned_pages, 60), (_lost_work, 120),
+         (_hourly, 3600), (_vocabulary, 24 * 3600), (_with_db(handwriting.tick), 60)]
 
 
 def main() -> None:
