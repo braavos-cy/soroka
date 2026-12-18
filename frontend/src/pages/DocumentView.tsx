@@ -619,13 +619,9 @@ function PipelinePanel({ page, edit, post, setMode, mode, setPreview }: any) {
               <div className="stage-b">
                 <Why lines={[...stageWhy(t, s, d), ...(cons ? stageWhy(t, 'consistency', cons) : [])]} />
                 <Why skip lines={skipWhy(t, s, d, !!manual)} />
-                {d.method && <div className="small muted">{d.method}</div>}
                 {isImage && <StageEditor stage={s} page={page} rec={rec} edit={edit} setMode={setMode} mode={mode} setPreview={setPreview} />}
-                <Signals info={d.info} />
-                {cons && <>
-                  <div className="row small"><span className="muted">{t('stage_consistency')}</span><StageBadge tier={cons.tier} /></div>
-                  <Signals info={cons.info} />
-                </>}
+                {cons && <div className="row small"><span className="muted">{t('stage_consistency')}</span><StageBadge tier={cons.tier} /></div>}
+                <TechDetails method={d.method} info={d.info} more={cons ? [{ method: cons.method, info: cons.info }] : []} />
                 {manual && <button className="link" style={{ alignSelf: 'flex-start' }} onClick={() => edit(s, null, true)}>{t('reset_auto')}</button>}
               </div>
             )}
@@ -670,9 +666,26 @@ function historyLabel(t: (k: string) => string, note: string, i: number): string
   return own !== 'hist_' + kind ? own : i === 0 ? t('hist_initial') : note
 }
 
+/** How a step decided (its method and the numbers it went by), for whoever wants to dig: closed by default. Names
+ *  like docclass_v1_ocr and model_prob in the middle of the Russian page meant nothing to the family. */
+function TechDetails({ method, info, more = [] }: { method?: string; info: any; more?: { method?: string; info: any }[] }) {
+  const { t } = useT()
+  const parts = [{ method, info }, ...more].filter((x) => x.method || hasSignals(x.info))
+  if (!parts.length) return null
+  return (
+    <details className="tech small">
+      <summary className="muted">{t('tech_details')}</summary>
+      {parts.map((x, i) => <Fragment key={i}>{x.method && <div className="muted">{x.method}</div>}<Signals info={x.info} /></Fragment>)}
+    </details>
+  )
+}
+
+const signalEntries = (info: any) => Object.entries(info || {}).filter(([k, v]) => k !== 'candidates' && k !== 'scores' && k !== 'passes' && (typeof v !== 'object' || v === null || Array.isArray(v)))
+const hasSignals = (info: any) => signalEntries(info).length > 0
+
 function Signals({ info }: { info: any }) {
   if (!info) return null
-  const entries = Object.entries(info).filter(([k, v]) => k !== 'candidates' && k !== 'scores' && k !== 'passes' && (typeof v !== 'object' || v === null || Array.isArray(v)))
+  const entries = signalEntries(info)
   if (!entries.length) return null
   return (
     <div className="kv">
@@ -896,8 +909,7 @@ function AutoStages({ page, pageNo }: { page: any; pageNo: number | null }) {
               <div className="stage-b">
                 <Why lines={stageWhy(t, s, d)} />
                 <Why skip lines={skipWhy(t, s, d, false)} />
-                {d.method && <div className="small muted">{d.method}</div>}
-                <Signals info={d.info} />
+                <TechDetails method={d.method} info={d.info} />
               </div>
             )}
           </div>
@@ -905,6 +917,11 @@ function AutoStages({ page, pageNo }: { page: any; pageNo: number | null }) {
       })}
     </div>
   )
+}
+
+/** "ru,en" -> "русский, английский" */
+function langNames(t: (k: string) => string, codes: string): string {
+  return codes.split(/[,+ ]+/).filter(Boolean).map((c) => { const n = t('langname_' + c); return n === 'langname_' + c ? c : n }).join(', ')
 }
 
 function InfoPanel({ doc, q = '', focus = '', page, pageNo = null }: { doc: any; q?: string; focus?: string; page?: any; pageNo?: number | null }) {
@@ -920,17 +937,17 @@ function InfoPanel({ doc, q = '', focus = '', page, pageNo = null }: { doc: any;
         <span>{t('source')}</span><span>{t('source_' + doc.source)}</span>
         <span>{t('uploaded')}</span><span>{fmtDate(doc.received_at, true)}</span>
         <span>{t('modified')}</span><span>{fmtDate(doc.updated_at, true)}</span>
-        <span>{t('status')}</span><span>{doc.status} {doc.status_detail}</span>
-        {doc.language && <><span>{t('languages')}</span><span>{doc.language}</span></>}
-        {doc.rejected && <><span>{t('expires')}</span><span>{fmtDate(doc.rejected.expires_at, true)} ({doc.rejected.reason})</span></>}
+        <span>{t('status')}</span><span>{t(doc.status === 'rejected' ? 'status_rejected' : doc.status)}{doc.status_detail && doc.status !== 'ready' && <span className="muted small"> · {doc.status_detail}</span>}</span>
+        {doc.language && <><span>{t('languages')}</span><span>{langNames(t, doc.language)}</span></>}
+        {doc.rejected && <><span>{t('expires')}</span><span>{fmtDate(doc.rejected.expires_at, true)} ({t('reject_' + doc.rejected.reason)})</span></>}
         {ev?.chat_name && <><span>{t('chat')}</span><span className={fc('chat')}><Marked text={ev.chat_name} q={q} /></span></>}
         {(ev?.sender_name || ev?.sender_phone || ev?.sender_email) && <><span>{t('sender')}</span><span className={fc('sender')}><Marked text={[ev.sender_name, ev.sender_phone, ev.sender_username, ev.sender_email].filter(Boolean).join(' · ')} q={q} /></span></>}
         {ev?.sent_at && <><span>{t('sent_at')}</span><span>{fmtDate(ev.sent_at, true)}</span></>}
         {ev?.forwarded && <><span>{t('forwarded')}</span><span><Check size={13} /></span></>}
         {ev?.forced && <><span>{t('forced')}</span><span>{ev.force_reason}</span></>}
-        {ev?.extra?.subject && <><span>Subject</span><span>{ev.extra.subject}</span></>}
-        {ev?.extra?.from && <><span>From</span><span>{ev.extra.from}</span></>}
-        {ev?.extra?.import_path && <><span>Path</span><span>{ev.extra.import_path}</span></>}
+        {ev?.extra?.subject && <><span>{t('email_subject')}</span><span>{ev.extra.subject}</span></>}
+        {ev?.extra?.from && <><span>{t('email_from')}</span><span>{ev.extra.from}</span></>}
+        {ev?.extra?.import_path && <><span>{t('import_path')}</span><span>{ev.extra.import_path}</span></>}
       </div>
       {ev?.caption && <div><label>{t('caption')}</label><div className={'ctx-msg' + fc('caption')}><Marked text={ev.caption} q={q} /></div></div>}
       {ev?.reply_to?.text && <div><label>{t('reply_to')}</label><div className={'ctx-msg' + fc('reply')}><Marked text={ev.reply_to.text} q={q} /></div></div>}
@@ -950,17 +967,17 @@ function InfoPanel({ doc, q = '', focus = '', page, pageNo = null }: { doc: any;
           {ev.context.every((c: any) => c.position !== 'after') && <CtxHere />}
         </div>
       )}
-      {ev?.extra?.body && <div><label>Email</label><div className="pre">{ev.extra.body}</div></div>}
+      {ev?.extra?.body && <div><label>{t('email_body')}</label><div className="pre">{ev.extra.body}</div></div>}
       <div>
-        <label>{t('files')}</label>
+        <label>{t('files_label')}</label>
         {doc.files.map((f: any) => (
           <div key={f.id} className="small row">
-            <a href={`/api/files/${f.id}`}>{f.filename}</a><span className="muted">{fmtBytes(f.size)}</span>
+            <a href={`/api/files/${f.id}`}>{f.filename}</a><span className="muted">{fmtBytes(f.size, t)}</span>
             {f.has_rendition && <a href={`/api/files/${f.id}?rendition=true&inline=true`} target="_blank">PDF</a>}
           </div>
         ))}
       </div>
-      {doc.versions.length > 1 && <div><label>{t('versions')}</label>{doc.versions.map((v: any) => <div key={v.id} className="small">v{v.number} · {v.pages} {t('pages').toLowerCase()} · {v.note} {v.current && <Check size={12} />}</div>)}</div>}
+      {doc.versions.length > 1 && <div><label>{t('versions')}</label>{doc.versions.map((v: any) => <div key={v.id} className="small">v{v.number} · {v.pages} {t('pages').toLowerCase()} {v.note && v.note !== 'ingest' ? ` · ${v.note}` : ''} {v.current && <Check size={12} />}</div>)}</div>}
       {page?.kind !== 'text' && <AutoStages page={page} pageNo={pageNo} />}
     </div>
   )

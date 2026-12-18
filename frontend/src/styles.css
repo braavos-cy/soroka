@@ -691,3 +691,7 @@ td.nowrap { white-space: nowrap; }
   .caret { width: 30px; height: 30px; margin: 0 -6px 0 -4px; }
   .tag-item { height: 36px; }
 }
+/* a step's method and numbers, closed by default (DocumentView TechDetails) */
+details.tech { margin-top: 2px; }
+details.tech > summary { cursor: pointer; width: max-content; list-style-position: inside; }
+details.tech[open] > summary { margin-bottom: 4px; }

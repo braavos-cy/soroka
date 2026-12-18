@@ -144,9 +144,10 @@ export function fmtDate(s: string | null | undefined, withTime = false) {
   return withTime ? d.toLocaleString() : d.toLocaleDateString()
 }
 
-export function fmtBytes(n: number) {
-  if (n < 1024) return n + ' B'
-  const u = ['KB', 'MB', 'GB', 'TB']
+/** "1.5 MB"; with `t` in the interface language ("1.5 МБ") */
+export function fmtBytes(n: number, t?: (k: string) => string) {
+  const [b, ...u] = (t ? t('units_bytes') : 'B|KB|MB|GB|TB').split('|')
+  if (n < 1024) return n + ' ' + b
   let i = -1
   do { n /= 1024; i++ } while (n >= 1024 && i < u.length - 1)
   return n.toFixed(1) + ' ' + u[i]

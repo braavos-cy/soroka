@@ -225,7 +225,7 @@ const UploadCard = memo(function UploadCard(p: UpProps) {
         {u.state === 'paused' ? <Pause size={24} /> : <UploadIcon size={24} />}
         <div className="up-pct">{u.state === 'saving' ? t('up_saving') : `${pct}%`}</div>
         <div className="progress"><div style={{ width: `${pct}%` }} /></div>
-        <div className="small muted">{fmtMB(u.sent)} / {fmtMB(u.size)} MB</div>
+        <div className="small muted">{fmtMB(u.sent)} / {fmtMB(u.size)} {t('unit_mb')}</div>
         <div className="row up-actions">
           <span className={'small ' + (u.state === 'error' ? 'danger-text' : 'muted')} title={upStatus(u, t)}>{upStatus(u, t)}</span>
           <UpButtons task={u} acts={p.acts} />
@@ -247,7 +247,7 @@ const UploadRow = memo(function UploadRow(p: UpProps) {
     <tr data-upload-id={u.id} className={'upload-row up-' + u.state + (p.selected ? ' sel' : '')} onClick={toggle}>
       <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={p.selected} onChange={toggle} /></td>
       <td className="title-cell"><FileName name={u.name} /><div className="progress"><div style={{ width: `${pct}%` }} /></div></td>
-      <td colSpan={3} className="small muted">{fmtMB(u.sent)} / {fmtMB(u.size)} MB · {pct}%</td>
+      <td colSpan={3} className="small muted">{fmtMB(u.sent)} / {fmtMB(u.size)} {t('unit_mb')} · {pct}%</td>
       <td className="small">{upStatus(u, t)}</td>
       <td className="up-actions"><UpButtons task={u} acts={p.acts} /></td>
     </tr>

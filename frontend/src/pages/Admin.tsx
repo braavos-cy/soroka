@@ -92,7 +92,7 @@ function Connectors() {
                 <div className="row">
                   <span className="small muted">{t('last_seen')}: {fmtDate(c.last_seen_at, true) || '—'}</span>
                   {c.detail && c.status !== 'unlinked' && <span className="small muted">{c.detail}</span>}
-                  {c.platform === 'telegram' && c.status === 'offline' && <span className="small muted">Phase 2</span>}
+                  {c.platform === 'telegram' && c.status === 'offline' && <span className="small muted">{t('not_available_yet')}</span>}
                   <span className="spacer" />
                   {c.unlinking
                     ? <span className="small muted icon-text"><Loader2 size={14} className="spin" /> {t('unlinking')}</span>
@@ -259,7 +259,7 @@ function Users() {
     <div className="card">
       <div className="row"><h3 style={{ margin: 0 }}>{t('users')}</h3><span className="spacer" /><button className="primary" onClick={() => setAdd(true)}>{t('add_user')}</button></div>
       <table className="list mid">
-        <thead><tr><th>{t('email')}</th><th>{t('name')}</th><th>{t('role')}</th><th className="center">2FA</th><th>{t('last_seen')}</th><th /></tr></thead>
+        <thead><tr><th>{t('email')}</th><th>{t('person_name')}</th><th>{t('role')}</th><th className="center">2FA</th><th>{t('last_seen')}</th><th /></tr></thead>
         <tbody>
           {users.map((u) => (
             <tr key={u.id} style={{ opacity: u.is_active ? 1 : 0.5 }}>
@@ -294,7 +294,7 @@ function AddUser({ onClose }: { onClose: () => void }) {
     <Modal onClose={onClose}>
       <h2>{t('add_user')}</h2>
       <label>{t('email')}</label><TextInput value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} wrapStyle={{ width: '100%' }} />
-      <label>{t('name')}</label><TextInput value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} wrapStyle={{ width: '100%' }} />
+      <label>{t('person_name')}</label><TextInput value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} wrapStyle={{ width: '100%' }} />
       <label>{t('role')}</label><Select value={f.role} onChange={(v) => setF({ ...f, role: v })} options={[{ value: 'user', label: t('role_user') }, { value: 'admin', label: t('role_admin') }]} />
       <label>{t('temp_password')}</label>
       <div className="row" style={{ flexWrap: 'nowrap' }}><TextInput value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} autoComplete="off" style={{ fontFamily: 'monospace' }} wrapStyle={{ flex: 1 }} /><button type="button" onClick={() => setF({ ...f, password: generatePassword() })}>{t('generate_password')}</button></div>
@@ -360,10 +360,10 @@ function Audit() {
       <div className="row"><h3 style={{ margin: 0 }}>{t('audit_log')}</h3><span className="spacer" /><TextInput placeholder={t('search_log')} value={input} onChange={(e) => setInput(e.target.value)} wrapStyle={{ width: 260, maxWidth: '100%' }} /></div>
       {pager}
       <div className="table-scroll"><table className="list">
-        <thead><tr><th>{t('date')}</th><th>User</th><th>Action</th><th>Target</th><th>Details</th><th>IP</th></tr></thead>
+        <thead><tr><th>{t('date')}</th><th>{t('audit_user')}</th><th>{t('audit_action')}</th><th>{t('audit_target')}</th><th>{t('audit_details')}</th><th>IP</th></tr></thead>
         <tbody>{rows.map((r) => (
-          <tr key={r.id}><td className="small">{fmtDate(r.at, true)}</td><td className="small">{r.user || '—'}</td><td>{r.action}</td><td className="small">{r.target}</td>
-            <td className="small muted" style={{ maxWidth: 360, wordBreak: 'break-all' }}>{Object.keys(r.details || {}).length ? JSON.stringify(r.details) : ''}</td><td className="small">{r.ip}</td></tr>
+          <tr key={r.id}><td className="small">{fmtDate(r.at, true)}</td><td className="small">{r.user || '—'}</td><td title={r.action}>{auditAction(t, r.action)}</td><td className="small">{r.target}</td>
+            <td className="small muted" style={{ maxWidth: 360, wordBreak: 'break-all' }}>{Object.entries(r.details || {}).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ')}</td><td className="small">{r.ip}</td></tr>
         ))}</tbody>
       </table></div>
       {rows.length > 15 && pager}
@@ -380,9 +380,9 @@ function System() {
   return (
     <div className="row" style={{ alignItems: 'flex-start' }}>
       <div className="card kv" style={{ minWidth: 320 }}>
-        <span>{t('queues')}</span><span>high {s.queues.high} · default {s.queues.default} · low {s.queues.low}</span>
-        <span>{t('disk')}</span><span>{fmtBytes(s.disk.free)} free / {fmtBytes(s.disk.total)}</span>
-        <span>{t('rejected')}</span><span>{fmtBytes(s.rejected_bytes)}</span>
+        <span>{t('queues')}</span><span>{['high', 'default', 'low'].map((q) => `${t('queue_' + q)}: ${s.queues[q]}`).join(' · ')}</span>
+        <span>{t('disk')}</span><span>{t('disk_free').replace('{free}', fmtBytes(s.disk.free, t)).replace('{total}', fmtBytes(s.disk.total, t))}</span>
+        <span>{t('rejected')}</span><span>{fmtBytes(s.rejected_bytes, t)}</span>
         <span>{t('failed_pages')}</span><span>{s.failed_pages}</span>
         <span>{t('documents')}</span><span>{s.documents}</span>
         <span>{t('pages')}</span><span>{s.pages}</span>
@@ -391,4 +391,10 @@ function System() {
       <div className="card"><a href="/api/admin/export" onClick={async (e) => { e.preventDefault(); try { await downloadFile('/api/admin/export', 'soroka-export.zip') } catch (err: any) { toast(errText(t, err.detail)) } }}><button>{t('export_data')}</button></a></div>
     </div>
   )
+}
+
+/** An audit entry's action in words ("Documents moved to trash"); one without words of its own as it is */
+function auditAction(t: (k: string) => string, action: string): string {
+  const own = t('audit_' + action)
+  return own === 'audit_' + action ? action : own
 }
