@@ -27,6 +27,12 @@ def worst(tiers) -> str:
     return max(ts, key=TIER_RANK.get) if ts else "high"
 
 
+def document_tier(pages) -> str:
+    """A document's badge: its worst page, leaving out pages a person accepted or corrected (they are checked);
+    a failed page always counts."""
+    return worst(p.tier for p in pages if p.status == "error" or not p.reviewed)
+
+
 # ---------------------------------------------------------------- document level
 def finalize_document(document_id: int) -> None:
     db = SessionLocal()
@@ -48,7 +54,7 @@ def finalize_document(document_id: int) -> None:
         pages = [by_id[pid] for pid in v.page_ids if pid in by_id]
         doc.page_count = len(pages)
         doc.content = "\n\f\n".join(p.text or "" for p in pages)
-        doc.tier = worst(p.tier for p in pages)
+        doc.tier = document_tier(pages)
         langs = [p.language for p in pages if p.language]
         doc.language = max(set(langs), key=langs.count) if langs else ""
         doc.needs_review = any(p.tier == "low" and not p.reviewed for p in pages)

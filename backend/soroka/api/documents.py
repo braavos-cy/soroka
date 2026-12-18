@@ -27,7 +27,7 @@ from ..formats import download_name
 from ..deps import Principal, admin_reauth, audit, client_ip, ui_user
 from ..jobs import enqueue_document, enqueue_finalize, enqueue_page, enqueue_reindex
 from ..pdfout import has_pdf, write_pdf
-from ..pipeline.control import reject, resume_processing, stop_page, stop_processing_many, worst
+from ..pipeline.control import document_tier, reject, resume_processing, stop_page, stop_processing_many, worst
 from ..pipeline.recipe import add_version, apply_edit, default_recipe, lock_page, normalize
 from ..search import (HIT_PARTS, MAX_HITS, NO_TEXT, build_tsquery, current_page_ids, documents_with_page, exact_filters,
                       exact_hit_filter, headlines_by_part, index_document, locate_hits, merge_hits, page_hits, phrase_match,
@@ -1241,6 +1241,8 @@ def review_page(page_id: int, body: ReviewIn, p: Principal = Depends(ui_user), d
         ids = current_page_ids(db, d)
         pages = db.query(m.Page).filter(m.Page.id.in_(ids)).all()
         d.needs_review = any(x.tier == "low" and not x.reviewed for x in pages)
+        if d.status == "ready":  # one still processing gets its tier when it finishes
+            d.tier = document_tier(pages)
     db.commit()
     return {"ok": True}
 
