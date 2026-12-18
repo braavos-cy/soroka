@@ -522,6 +522,8 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
   const loadOriginal = () => setWantOriginal(true)
   const altHeld = useAltHeld()
   const zoom = usePageZoom(page.id)
+  const shownImg = useRef<HTMLImageElement | null>(null)
+  const imgRef = useCallback((el: HTMLImageElement | null) => { shownImg.current = el; zoom.img(el) }, [zoom.img])
   useEffect(() => {
     setStructure(null)
     // the OCR words: for the selectable text layer, and with a search for marking the matches
@@ -544,7 +546,10 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
   )
   if (!page.has_image && page.status !== 'ready') return <div className="muted stage-msg">
     {page.status === 'queued' ? <><Clock size={16} /> {t('page_queued')}</> : <><Loader2 size={16} className="spin" /> {t('not_ready')}</>}</div>
-  const tf = preview && !comparing ? `rotate(${(preview.rotate || 0) - (preview.deskew || 0)}deg)` : undefined
+  // a quarter turn previewed: shrunk so the turned page still fits where the upright one was
+  const quarter = Math.abs(preview?.rotate || 0) % 180 === 90
+  const im = shownImg.current, fit = quarter && im?.offsetWidth && im.offsetHeight ? Math.min(im.offsetWidth / im.offsetHeight, im.offsetHeight / im.offsetWidth) : 1
+  const tf = preview && !comparing ? `rotate(${(preview.rotate || 0) - (preview.deskew || 0)}deg)${fit !== 1 ? ` scale(${fit})` : ''}` : undefined
   // hold "Original" to see the unmodified page in place of the result
   const hold = (on: boolean) => (e: React.PointerEvent) => { e.preventDefault(); setComparing(on) }
   return (
@@ -552,7 +557,7 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
     <div ref={zoom.box} className={'zoom-box' + (zoom.scale ? ' zoomed' : '')} onDoubleClick={zoom.onDoubleClick}>
     <div className={'imgwrap' + (altHeld ? ' alt-drag' : '')} style={{ transform: tf, transition: 'transform .15s' }}>
       {/* once fetched, both images stay loaded, so switching back and forth is instant */}
-      <img ref={zoom.img} key={'r' + page.id} src={page.render_url} alt="" onLoad={zoom.measure} style={{ ...zoom.imgStyle, ...(comparing ? { display: 'none' } : {}) }} />
+      <img ref={imgRef} key={'r' + page.id} src={page.render_url} alt="" onLoad={zoom.measure} style={{ ...zoom.imgStyle, ...(comparing ? { display: 'none' } : {}) }} />
       {page.original_url && (wantOriginal || comparing) && <img key={'o' + page.id} src={page.original_url} alt="" style={{ ...zoom.imgStyle, ...(comparing ? {} : { display: 'none' }) }} />}
       {!comparing && structure && hits.length > 0 && (
         <svg viewBox={`0 0 ${structure.width} ${structure.height}`} preserveAspectRatio="none">
@@ -830,6 +835,11 @@ function StageEditor({ stage, page, rec, edit, setMode, mode, setPreview }: any)
     setDeskew(rec.deskew.angle); setCl({ mode: rec.cleanup.mode || 'gray', strength: rec.cleanup.strength ?? 1 }); setOcrLangs(rec.ocr.langs || 'rus+eng')
   }, [page.recipe_version])
   const angle = rec.orientation.angle || 0
+  // the page shown turns at once (a preview); the page is processed again meanwhile and its new image replaces it
+  const rotate = (by: number) => {
+    setPreview((p: any) => ({ ...p, rotate: (p?.rotate || 0) + by }))
+    edit('orientation', { angle: (angle + by + 360) % 360 })
+  }
   switch (stage) {
     case 'acceptance':
       return (
@@ -856,9 +866,9 @@ function StageEditor({ stage, page, rec, edit, setMode, mode, setPreview }: any)
     case 'orientation':
       return (
         <div className="row">
-          <button onClick={() => edit('orientation', { angle: (angle + 270) % 360 })}><RotateCcw size={15} /> 90°</button>
-          <button onClick={() => edit('orientation', { angle: (angle + 90) % 360 })}><RotateCw size={15} /> 90°</button>
-          <button onClick={() => edit('orientation', { angle: (angle + 180) % 360 })}>180°</button>
+          <button onClick={() => rotate(-90)}><RotateCcw size={15} /> 90°</button>
+          <button onClick={() => rotate(90)}><RotateCw size={15} /> 90°</button>
+          <button onClick={() => rotate(180)}>180°</button>
           <span className="small muted">{angle}°</span>
         </div>
       )
