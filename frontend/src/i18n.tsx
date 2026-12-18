@@ -118,7 +118,7 @@ const en = {
   sel_move: 'Move to…', sel_tag_add: 'Add tag', sel_tag_remove: 'Remove tag', sel_zip: 'Download ZIP', sel_reprocess: 'Re-run processing',
   reset_filters: 'Reset filters', choose_files_btn: 'Choose files', choose_folder_btn: 'Choose folder', take_photo: 'Take photo',
   more_actions: 'More actions', page_processing: 'Processing…', page_queued: 'In queue', conn_connected: 'connected', conn_qr: 'waiting for QR scan', conn_unlinked: 'not linked', qr_requesting: 'Getting a QR code from WhatsApp…',
-  ctx_this_doc: 'this document', ctx_before: 'before', ctx_after: 'after', hit_title: 'File title', hit_context: 'Context', hit_text: 'OCR',
+  ctx_this_doc: 'this document', ctx_before: 'before', ctx_after: 'after', hit_title: 'File title', hit_context: 'Context', hit_text: 'Text',
   search_log: 'Search log', unlinking: 'Unlinking…', conn_chats: 'Chats', conn_unregistered: 'Not registered', conn_no_chats: 'No registered chats yet.',
   conn_offline: 'offline', conn_disconnected: 'disconnected', conn_logged_out: 'logged out', prev: 'Previous', next: 'Next',
   nav_documents: 'Documents', nav_rejected: 'Rejected', date_from_ph: 'from', date_to_ph: 'to', clear_date: 'Clear date', clear_dates: 'Clear', pick_date: 'Pick a date',
@@ -170,6 +170,8 @@ const en = {
   open_authenticator: 'Open in the authenticator app', copy: 'Copy', copied: 'Copied', download_txt: 'Download .txt', codes_saved: 'I have saved the codes', two_factor_off: 'off', regenerate_codes_q: 'Create new recovery codes?', regenerate_codes_msg: 'Your current recovery codes will stop working. Save the new ones right away.', revoke_token_q: 'Revoke the token «{name}»?', revoke_token_msg: 'Whatever uses it (the browser extension, a script) stops working until it gets a new token.',
   merge_q: 'Merge «{a}» into «{b}»?', merge_msg: 'Documents tagged «{a}»: {n}. They all get «{b}», and «{a}» is deleted. This cannot be undone.', merge: 'Merge',
   moved_to_folder: 'Moved to «{name}»', tag_added_to: 'Tag «{name}» added', tag_removed_from: 'Tag «{name}» removed', reprocess_started: 'Sent to be processed again', restored: 'Restored', non_document_q: 'Not a document?', non_document_msg: 'The page is marked and no longer processed. A one-page document goes to Rejected, where it can be rescued until it is deleted after the retention period.', marked_non_document: 'Marked as not a document',
+  more: 'More',
+  tag_hint_touch: 'Tap a tag: include → exclude → off',
 }
 type Key = keyof typeof en
 
@@ -291,7 +293,7 @@ const ru: Partial<Record<Key, string>> = {
   sel_move: 'В папку…', sel_tag_add: 'Добавить тег', sel_tag_remove: 'Убрать тег', sel_zip: 'Скачать ZIP', sel_reprocess: 'Перезапустить обработку',
   reset_filters: 'Сбросить фильтры', choose_files_btn: 'Выбрать файлы', choose_folder_btn: 'Выбрать папку', take_photo: 'Сфотографировать',
   more_actions: 'Другие действия', page_processing: 'Обработка…', page_queued: 'В очереди', conn_connected: 'подключён', conn_qr: 'ждёт сканирования QR', conn_unlinked: 'не привязан', qr_requesting: 'Получаем QR-код от WhatsApp…',
-  ctx_this_doc: 'этот документ', ctx_before: 'до', ctx_after: 'после', hit_title: 'Название', hit_context: 'Контекст', hit_text: 'OCR',
+  ctx_this_doc: 'этот документ', ctx_before: 'до', ctx_after: 'после', hit_title: 'Название', hit_context: 'Контекст', hit_text: 'Текст',
   search_log: 'Поиск по журналу', unlinking: 'Отвязка…', conn_chats: 'Чатов', conn_unregistered: 'Не зарегистрировано', conn_no_chats: 'Зарегистрированных чатов пока нет.',
   conn_offline: 'офлайн', conn_disconnected: 'отключён', conn_logged_out: 'вышел', prev: 'Предыдущая', next: 'Следующая',
   nav_documents: 'Документы', nav_rejected: 'Отклонено', date_from_ph: 'с', date_to_ph: 'по', clear_date: 'Очистить дату', clear_dates: 'Очистить', pick_date: 'Выбрать дату',
@@ -341,6 +343,8 @@ const ru: Partial<Record<Key, string>> = {
   open_authenticator: 'Открыть в приложении-аутентификаторе', copy: 'Скопировать', copied: 'Скопировано', download_txt: 'Скачать .txt', codes_saved: 'Я сохранил(а) коды', two_factor_off: 'выключена', regenerate_codes_q: 'Создать новые коды восстановления?', regenerate_codes_msg: 'Нынешние коды перестанут работать. Сразу сохраните новые.', revoke_token_q: 'Отозвать токен «{name}»?', revoke_token_msg: 'То, что им пользуется (расширение браузера, скрипт), перестанет работать, пока не получит новый токен.',
   merge_q: 'Объединить «{a}» с «{b}»?', merge_msg: 'Документов с тегом «{a}»: {n}. Все они получат тег «{b}», а тег «{a}» будет удалён. Отменить это нельзя.', merge: 'Объединить',
   moved_to_folder: 'Перемещено в «{name}»', tag_added_to: 'Тег «{name}» добавлен', tag_removed_from: 'Тег «{name}» убран', reprocess_started: 'Отправлено на повторную обработку', restored: 'Восстановлено', non_document_q: 'Это не документ?', non_document_msg: 'Страница будет помечена и больше не обрабатывается. Документ из одной страницы уйдёт в «Отклонённые»: оттуда его можно вернуть, пока он не удалится сам по истечении срока хранения.', marked_non_document: 'Отмечено: не документ',
+  more: 'Ещё',
+  tag_hint_touch: 'Нажатие на тег: включить → исключить → сбросить',
 }
 
 export type Lang = 'ru' | 'en'

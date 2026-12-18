@@ -83,6 +83,11 @@ function useDrag(svgRef: React.RefObject<SVGSVGElement>, W: number, H: number, o
 // handle geometry, in screen pixels
 const HANDLE_STROKE = 1.5
 const CORNER_R = 5 // corner dot radius (4 corners mode)
+// how far from a dot a press still takes it (screen pixels): a finger needs more room than a mouse (the corners had
+// about 28 px across, mesh points 24 px; about 44 px is what a finger hits reliably). Mesh and outline points less:
+// they lie closer together
+const COARSE = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches
+const HIT_CORNER = COARSE ? 22 : 12, HIT_POINT = COARSE ? 18 : 12
 const BAR_LEN = 16, BAR_THICK = 6 // edge-midpoint bar
 const HANDLE_GAP = 10 // minimum free space between a corner dot and the bar on its edge
 /** Shortest edge (screen px) that fits corner dot, gap, bar, gap, corner dot without them touching. */
@@ -99,7 +104,7 @@ const Handle = memo(function Handle({ i, x, y, r, scale, onDown, onDoubleClick }
 }) {
   return (
     <g style={{ cursor: 'grab' }} onPointerDown={(e) => onDown(i, e)} onDoubleClick={onDoubleClick && (() => onDoubleClick(i))}>
-      <circle cx={x} cy={y} r={Math.max(r + 8, 12) / scale} fill="transparent" />
+      <circle cx={x} cy={y} r={Math.max(r + 8, r >= CORNER_R ? HIT_CORNER : HIT_POINT) / scale} fill="transparent" />
       <circle cx={x} cy={y} r={r / scale} fill="#fff" stroke="#2f6fed" strokeWidth={HANDLE_STROKE / scale} style={HANDLE_SHADOW} />
     </g>
   )
@@ -279,7 +284,7 @@ export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v
         </svg>
         <Magnifier mag={d.mag} src={page.original_url} W={W} H={H} scale={scale} />
       </div>
-      <div className="row">
+      <div className="row editor-actions">
         {mode === 'quad' && opts.map((o, i) => (
           <button key={o.key} onClick={() => setPts(o.quad)} title={o.method ? t('crop_option_hint') : t('crop_auto_hint')}
             style={{ borderColor: CROP_COLORS[i % CROP_COLORS.length], borderWidth: 2 }}>{cropLabel(o, t)}</button>
@@ -393,7 +398,7 @@ export function MeshEditor({ page, onApply, onReset, onCancel }: {
         </div>
         {<div className="col" style={{ gap: 4 }}><span className="small muted">{t('preview')}</span><canvas ref={canvasRef} className="mesh-preview" /></div>}
       </div>
-      <div className="row">
+      <div className="row editor-actions">
         {dw.mesh_edited && dw.model && <button onClick={onReset}><RotateCcw size={15} /> {t('reset_mesh')}</button>}
         <span className="spacer" />
         <button onClick={onCancel}>{t('cancel')}</button>

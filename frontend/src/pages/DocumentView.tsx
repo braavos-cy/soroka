@@ -578,6 +578,12 @@ function PipelinePanel({ page, edit, post, setMode, mode, setPreview }: any) {
   const undoTo = curStep > 0 ? steps[curStep - 1].to : -1
   const redoTo = curStep < 0 ? -1 : curIdx < steps[curStep].to ? steps[curStep].to : curStep < steps.length - 1 ? steps[curStep + 1].to : -1
   const busy = ['queued', 'processing'].includes(page.status)
+  const listedWorst = worstTier(...TOOL_STAGES.map((s) => (st[s]?.status === 'skipped' ? null : st[s]?.tier)), st.consistency?.tier) ?? 'high'
+  const hiddenWhy = !page.reviewed && page.tier in TIER_RANK && TIER_RANK[page.tier] < TIER_RANK[listedWorst]
+    ? INFO_STAGES.filter((s) => st[s]?.tier === page.tier).flatMap((s) => {
+      const why = stageWhy(t, s, st[s])
+      return why.length ? why.map((w) => `${t('stage_' + s)}: ${w}`) : [`${t('stage_' + s)}: ${t('tier_' + page.tier)}`]
+    }) : []
   // a plain-text file goes through none of the steps: say so instead of listing them all as skipped
   if (page.kind === 'text') {
     const enc = st.ocr?.info?.encoding
@@ -594,6 +600,9 @@ function PipelinePanel({ page, edit, post, setMode, mode, setPreview }: any) {
         {isImage && <button title={t('reset_auto')} disabled={busy} onClick={() => post(`/api/pages/${page.id}/reset`)}><RotateCcw size={15} /> {t('auto')}</button>}
         {!page.reviewed && <button title={t('mark_reviewed')} disabled={busy} onClick={() => post(`/api/pages/${page.id}/review`, { action: 'accept' })}><CheckCheck size={15} /> {t('accept')}</button>}
       </div>
+      {/* the page is marked by a step that has no row here (photo quality, layout): its reason under the badge, it was
+          only in the Info tab while every step below showed a tick */}
+      {hiddenWhy.length > 0 && <div className="page-pad hidden-why"><Why lines={hiddenWhy} /></div>}
       {TOOL_STAGES.map((s) => {
         const d = st[s] || {}
         const manual = rec?.[s]?.manual

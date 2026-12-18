@@ -117,8 +117,16 @@ export function TierBadge({ tier, status }: { tier: string | null; status?: stri
   return <span className={'tier ' + tier}>{t('tier_' + tier)}</span>
 }
 
-export function Snippet({ text }: { text: string | null }) {
+/** `lead`: at most this many characters before the first hit, cut at a word ("…the words before hit"): on a phone a
+ *  line holds about 25 characters, and the hit itself was past its end. */
+export function Snippet({ text, lead }: { text: string | null; lead?: number }) {
   if (!text) return null
+  const at = text.indexOf('\x01')
+  if (lead != null && at > lead) {
+    const cut = text.slice(at - lead, at)
+    const sp = cut.search(/\s/)
+    text = '…' + (sp >= 0 && sp < cut.length - 1 ? cut.slice(sp + 1) : cut) + text.slice(at)
+  }
   // server marks hits with \x01 … \x02; escape everything else
   const parts: React.ReactNode[] = []
   let i = 0
@@ -171,6 +179,13 @@ export function FileName({ name, className, tail: keep = 2 }: { name: string; cl
       while (lo < hi) {
         const mid = (lo + hi + 1) >> 1
         if (width(head.slice(0, mid) + '…' + tail) <= w) lo = mid; else hi = mid - 1
+      }
+      // not even "…" and the tail fit (a narrow box): the start of the name, cut at the end, rather than a clipped
+      // tail that says nothing ("…tter_")
+      if (lo === 0 && width('…' + tail) > w) {
+        let k = 0
+        while (k < n.length && width(n.slice(0, k + 1) + '…') <= w) k++
+        return setText(n.slice(0, k) + '…')
       }
       setText(head.slice(0, lo).trimEnd() + '…' + tail)
     }

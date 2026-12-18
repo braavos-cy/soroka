@@ -88,7 +88,9 @@ function Shell({ onLogout }: { onLogout: () => void }) {
   // narrow screens (phones): the folder / tag pane is a drawer opened from the menu button; closes on navigation
   const [drawer, setDrawer] = useState(false)
   const loc = useLocation()
-  useEffect(() => setDrawer(false), [loc.pathname, loc.search])
+  // not when a tag is switched on or off in it (tags are often combined: "A and not B" took three openings)
+  const drawerKey = (() => { const p = new URLSearchParams(loc.search); ['tags', 'tags_not', 'tag_mode'].forEach((k) => p.delete(k)); return loc.pathname + '?' + p })()
+  useEffect(() => setDrawer(false), [drawerKey])
   const logout = async () => { try { await api('/api/auth/logout', { method: 'POST' }); onLogout() } catch (e: any) { toast(e.detail) } }
   // left pane: collapsible + resizable, remembered per browser
   const SIDE_DEFAULT = 260, SIDE_MIN = 180, SIDE_MAX = 520

@@ -660,3 +660,34 @@ td.nowrap { white-space: nowrap; }
 .toast { display: flex; align-items: center; gap: 14px; }
 .toast-act { background: none; border: none; color: var(--accent-weak); font-weight: 600; padding: 2px 4px; text-transform: none; }
 .toast-act:hover:not(:disabled) { text-decoration: underline; }
+/* selection bar: "More" (ZIP, re-process) only on phones, where six actions did not fit */
+.sel-actions .sel-more { display: none; }
+@media (max-width: 640px) {
+  .sel-actions > .sel-more-item { display: none; }
+  .sel-actions .sel-more { display: flex; }
+}
+/* the crop / mesh editor's buttons stay in sight while the picture is taller than the screen (Apply was below it) */
+.editor-actions { position: sticky; bottom: 0; z-index: 3; width: 100%; background: var(--panel2); padding: 8px 0; margin-top: 4px; }
+.tag-hint { margin: -2px 8px 6px; line-height: 1.3; }
+.file-name { text-overflow: ellipsis; }
+@media (max-width: 640px) {
+  /* filters: room above each box for its name on the border (the names sat on the text of the box above) */
+  .filter-panel { gap: 18px 8px; }
+  .filter-panel .flt > .dd-btn, .filter-panel .flt .clearable > input { padding-top: 10px; padding-bottom: 5px; }
+  /* document view: the name on its own line under back / tags / download (it was cut to "…tter_") */
+  .dh-row { flex-wrap: wrap; row-gap: 2px; }
+  .doc-head .title-box, .doc-head .title-box.ro { order: 1; flex: 1 1 100%; max-width: 100%; }
+  /* search results: hit lines wrap onto two lines, the "Text" label goes (the card says where the words are) */
+  .hits .snippet { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.4; }
+  .hit-line { padding-top: 2px; padding-bottom: 2px; }
+  .hit-where.text { display: none; }
+  .hit-where { width: auto; }
+}
+@media (pointer: coarse) {
+  /* folders in the drawer: bigger, separated action icons and expand arrows, taller rows */
+  .tree-item { height: 38px; }
+  .tree-item .acts { gap: 6px; margin: 0; }
+  .tree-item .acts button { padding: 7px; }
+  .caret { width: 30px; height: 30px; margin: 0 -6px 0 -4px; }
+  .tag-item { height: 36px; }
+}

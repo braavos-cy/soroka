@@ -105,6 +105,9 @@ export default function Sidebar() {
     try { await api(`/api/folders/${f.id}`, { method: 'PATCH', body: { name } }); reload() } catch (e: any) { toast(e.detail) }
   }
   const del = async (f: Folder) => {
+    // an empty folder went at one press of its small icon (on touch screens always shown, next to rename): asked too
+    if (!f.count && !folders.some((x) => x.parent_id === f.id)
+      && !(await dlg.confirm({ title: t('delete_folder_title').replace('{name}', f.name), ok: t('delete'), danger: true }))) return
     try { await api(`/api/folders/${f.id}`, { method: 'DELETE' }) } catch (e: any) {
       if (e.status !== 409) return toast(e.detail)
       const ok = await dlg.confirm({ title: t('delete_folder_title').replace('{name}', f.name), message: t('confirm_delete_folder'), ok: t('delete'), danger: true })
@@ -239,6 +242,7 @@ export default function Sidebar() {
           <button className={tagMode === 'or' ? 'active' : ''} onClick={() => go((p) => p.set('tag_mode', 'or'))}>{t('tag_mode_or')}</button>
         </div>
       )}
+      {sortedTags.length > 0 && <div className="small muted touch-only tag-hint">{t('tag_hint_touch')}</div>}
       {sortedTags.map((tg) => (
         <div key={tg.id} className={'tag-item' + (inc.has(tg.id) ? ' inc' : exc.has(tg.id) ? ' exc' : '')} title={t('tag_hint')}
           onClick={() => cycleTag(tg.id)} style={{ paddingLeft: 8 + (tg.name.split('/').length - 1) * 14 }}>

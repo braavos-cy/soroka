@@ -8,8 +8,8 @@ import { setMultiDragImage } from '../components/dragGhost'
 import UploadModal, { checkItems, dragVerdict, Item, itemsFromDrop, skippedMessage, toUploads } from '../components/Upload'
 import { fmtMB, UpTask, useUploads } from '../components/uploads'
 import { DateRangeFilter, FileName, FolderMenu, fmtDate, PageThumb, Snippet, TagAdder, TagChips, TierBadge } from '../components/Pickers'
-import { Combo, pressable, Select, useDialog } from '../components/ui'
-import { ArchiveRestore, ArrowDownWideNarrow, ArrowUpNarrowWide, Ban, Files, Download, FileText, Folder as FolderIcon, LayoutGrid, LifeBuoy, List, Pause, Play, RefreshCw, SlidersHorizontal, TagIcon, Tags, Trash2, Upload as UploadIcon, X } from 'lucide-react'
+import { Combo, Menu, pressable, Select, useDialog } from '../components/ui'
+import { ArchiveRestore, ArrowDownWideNarrow, ArrowUpNarrowWide, Ban, Files, Download, FileText, Folder as FolderIcon, LayoutGrid, LifeBuoy, List, MoreHorizontal, Pause, Play, RefreshCw, SlidersHorizontal, TagIcon, Tags, Trash2, Upload as UploadIcon, X } from 'lucide-react'
 
 const PAGE = 60
 // search results come in smaller pages: each one is ranked and given its hit lines (more load while scrolling)
@@ -435,6 +435,8 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   }
   const restoreIds = (ids: number[]) => api('/api/documents/bulk', { body: { ids, action: 'restore' } })
     .then(() => { toast(t('restored') + `: ${ids.length}`); load(); reload(); window.dispatchEvent(new Event('soroka:reload')) }).catch((e) => toast(e.detail))
+  const downloadZip = () => api('/api/documents/download-zip/ticket', { body: { ids: [...sel], folder_ids: [...fSel], kind: 'pdf' } })
+    .then((r) => downloadUrl(r.url)).catch((e) => toast(errText(t, e.detail)))
   const rescue = async (id: number) => { try { await api(`/api/documents/${id}/rescue`, { method: 'POST' }); load(); reload() } catch (e: any) { toast(e.detail) } }
   /** Rejected: every selected document saved as a document, in one request (processed pages are not run again) */
   const rescueSelected = () => bulk('rescue')
@@ -560,6 +562,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   })
 
   const searchMode = !!params.get('q')
+  const narrow = useNarrow()
   // an occurrence opens the place it is in: page text -> that page with the Text tab, context -> the Info tab with
   // the field / message marked, title or file name -> just the document
   const openHit = (d: DocSummary, h: NonNullable<DocSummary['hits']>[number]) => {
@@ -626,10 +629,13 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
             <FolderMenu label={t('sel_move')} onPick={(f) => bulk('move', { folder_id: f })} />
             <TagAdder exclude={[]} icon={<TagIcon size={16} />} label={t('sel_tag_add')} onAdd={(id) => bulk('tag_add', { tag_ids: [id] })} />
             <TagAdder exclude={[]} icon={<Tags size={16} />} label={t('sel_tag_remove')} noCreate onAdd={(id) => bulk('tag_remove', { tag_ids: [id] })} />
-            <button onClick={() => api('/api/documents/download-zip/ticket', { body: { ids: [...sel], folder_ids: [...fSel], kind: 'pdf' } })
-              .then((r) => downloadUrl(r.url)).catch((e) => toast(errText(t, e.detail)))}><Download size={16} /> <span>{t('sel_zip')}</span></button>
-            <button onClick={() => bulk('reprocess')} title={t('reprocess')}><RefreshCw size={16} /> <span>{t('sel_reprocess')}</span></button>
+            <button className="sel-more-item" onClick={downloadZip}><Download size={16} /> <span>{t('sel_zip')}</span></button>
+            <button className="sel-more-item" onClick={() => bulk('reprocess')} title={t('reprocess')}><RefreshCw size={16} /> <span>{t('sel_reprocess')}</span></button>
             <button className="danger" onClick={() => bulk('trash')}><Trash2 size={16} /> <span>{t('to_trash')}</span></button>
+            {/* phone: six actions did not fit the bar (labels on top of each other); the two used least go in here */}
+            <Menu className="sel-more" icon={<MoreHorizontal size={16} />} label={t('more')} caret={false} align="right"
+              items={[{ key: 'zip', label: t('sel_zip'), icon: <Download size={14} /> }, { key: 'reprocess', label: t('sel_reprocess'), icon: <RefreshCw size={14} /> }]}
+              onSelect={(k) => (k === 'zip' ? downloadZip() : bulk('reprocess'))} />
           </>}
           {view === 'rejected' && sel.size > 0 && <button title={t('rescue')} onClick={rescueSelected}><LifeBuoy size={16} /> <span><span className="lbl-wide">{t('rescue')}</span><span className="lbl-narrow">{t('rescue_short')}</span></span></button>}
           {view === 'trash' && sel.size > 0 && <button onClick={() => bulk('restore')}><ArchiveRestore size={16} /> <span>{t('restore')}</span></button>}
@@ -688,7 +694,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
               {card(d)}
               <div className="hits"><div className="hits-in">
                 {(d.hits || []).map((h, i) => <div key={i} className="hit-line" role="link" tabIndex={0} onClick={() => (selecting ? toggle(d.id) : openHit(d, h))}
-                  onKeyDown={(e) => { if (e.key === 'Enter') openHit(d, h) }}><span className={'hit-where ' + h.where}>{t('hit_' + h.where)}</span><Snippet text={h.text} /></div>)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') openHit(d, h) }}><span className={'hit-where ' + h.where}>{t('hit_' + h.where)}</span><Snippet text={h.text} lead={narrow ? 18 : undefined} /></div>)}
               </div></div>
             </div>
           ))}
@@ -720,6 +726,18 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
       {upload && <UploadModal folderId={folderId} onClose={() => setUpload(false)} />}
     </div>
   )
+}
+
+/** A phone-width screen (the layout's own breakpoint), followed as it changes. */
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 640px)').matches)
+  useEffect(() => {
+    const mq = matchMedia('(max-width: 640px)')
+    const h = () => setNarrow(mq.matches)
+    mq.addEventListener('change', h)
+    return () => mq.removeEventListener('change', h)
+  }, [])
+  return narrow
 }
 
 /** What counts as a field with its own keys (Ctrl+A, Esc): not a checkbox or radio button. */
