@@ -429,6 +429,18 @@ flattening) stays better, because the flattening only works on the outline crop.
 Scripts (scratchpad): `qim.py` (variants, synthetic geometry, real quads + overlays), `qim_ocr.py`, `qim_rel.py`,
 `qim_an.py`, `analyze_qim.py`.
 
+## 2026-12-18 — page outline speed (MobileSAM): two ideas, neither taken
+
+On photos the outline is 65–70% of the page time (8.2–10.2 s of 12.4–17.6 s; 2 or 4 encoder passes at 2–3.7 s
+each, under shared load).
+- **int8 encoder** (`quantize_dynamic`, QUInt8, 11 MB): encoder 3.72 → 2.42 s, but on 11 of the 32 synthetic photos
+  the outline changed: 8 lost it (`no_agreement`), 3 went quad → mask with bends doubled; mean mask IoU vs fp32
+  0.74. Rejected.
+- **Skip the 90° pass when the 0° mask agrees with the 4-corner quad**: cannot give the same crop. When 0° and 90°
+  agree, the outline is their intersection (`page_outline`: 2 of 2 masks), so a single pass changes the polygon,
+  its bend, and with it the crop mode and the flattening. Not taken: it would need the eval sets and the 96-page
+  real study set to show it is not worse, not merely different.
+
 ## Known gaps / next steps
 
 - 2/40 hard-set documents are still rejected (1/40 with branch `crop-choice-agreement`, see 2026-11-25): dark,
