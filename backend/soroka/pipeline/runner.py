@@ -18,6 +18,8 @@ import traceback
 
 import cv2
 import numpy as np
+import pypdfium2 as pdfium
+from PIL import Image, UnidentifiedImageError
 from sqlalchemy import text as sa_text
 
 from .. import appsettings
@@ -36,8 +38,9 @@ from . import ocr as O
 from . import pagemodel as PM
 from .control import finalize_document, force_saved, halted, marked_non_document, worst
 from .recipe import STAGES, add_version, normalize, stage_index
-from .sources import (decode_image, decode_text, encode_image, image_frame_count, office_to_pdf, pdf_page_images,
-                      pdf_page_kinds, pdf_page_words, render_pdf_page, render_pdf_scan)
+from .sources import (ImageTooLarge, ImageUnreadable, OfficeConversionFailed, decode_image, decode_text, encode_image,
+                      image_frame_count, office_to_pdf, pdf_page_images, pdf_page_kinds, pdf_page_words,
+                      render_pdf_page, render_pdf_scan)
 
 log = logging.getLogger("soroka.pipeline")
 PHOTO_MIMES = {"image/jpeg", "image/heic", "image/webp", "image/avif"}
@@ -79,6 +82,21 @@ def clamav_scan(data: bytes) -> str | None:
         raise ScanTooLarge(r)
     if not r.endswith("OK"):
         raise RuntimeError("clamav: " + (r or "no answer"))
+    return None
+
+
+def failure_code(e: BaseException) -> str | None:
+    """A failure a user can be told about in words, as the code the UI says it with (proc_<code>); None for the
+    rest, which keep their technical text. The raw text ("image file is truncated (36 bytes not processed)",
+    "Failed to load document (PDFium: Data format error)") was all a document showed."""
+    if isinstance(e, (ImageTooLarge, Image.DecompressionBombError)):
+        return "image_too_large"
+    if isinstance(e, (ImageUnreadable, UnidentifiedImageError)):
+        return "image_unreadable"
+    if isinstance(e, pdfium.PdfiumError):
+        return "pdf_unreadable"
+    if isinstance(e, OfficeConversionFailed):
+        return "office_unreadable"
     return None
 
 
@@ -125,11 +143,14 @@ def _split(db, doc: m.Document, written: list[str]) -> list[int]:
             n = image_frame_count(data)
             # a single picture is decoded from the received file when needed (load_original): a stored copy was
             # the whole photo a second time. Frames of a multi-page TIFF are stored (finding a frame deep in a large
-            # TIFF for each page would be slow). One frame at a time: never all of them in memory together.
+            # TIFF for each page would be slow). One frame at a time: never all of them in memory together. Also kept:
+            # a picture over MAX_PIXELS that cannot be decoded reduced (not a JPEG), so that every page job and
+            # thumbnail does not decode it at full size again (~4 bytes a pixel: over a GB for a 100 MP PNG).
             for i in range(n):
-                img = decode_image(data, i)
+                notes = []
+                img = decode_image(data, i, notes)
                 page_ids.append(_new_page(db, fo, i, "image", img, fo.mime in PHOTO_MIMES, written,
-                                          store_original=n > 1).id)
+                                          store_original=n > 1 or "reduced" in notes).id)
                 del img
         elif kind == "text":  # plain text: one page holding the whole text, nothing rendered
             page_ids.append(_new_page(db, fo, 0, "text", None, False, written).id)
@@ -217,14 +238,15 @@ class PageRun:
             self.db.add_all(rows)
 
 
-def load_original(page: m.Page) -> np.ndarray:
+def load_original(page: m.Page, notes: list | None = None) -> np.ndarray:
     """The page as it came in. Scanned PDF pages have no stored original: they are drawn from the PDF each time
     (the same pixels every time, in about half a second). Stored as a lossless PNG, one was ~4 MB, ten times the
     PDF page it came from. A single picture (a photo, a PNG) is decoded from the file as received, likewise. Only
-    frames of multi-page TIFFs and pages from older versions have a stored copy (original_key)."""
+    frames of multi-page TIFFs, pictures too large to decode reduced and pages from older versions have a stored
+    copy (original_key). `notes`: see decode_image."""
     if page.original_key is None and (page.file.mime or "").startswith("image/"):
         # a single picture: decoded from the file as received, the same way it was split (EXIF turn, size limit)
-        img = decode_image(storage().get(page.file.blob_key), page.source_index)
+        img = decode_image(storage().get(page.file.blob_key), page.source_index, notes)
         page.height, page.width = img.shape[:2]
         return img
     if page.original_key is None:
@@ -287,7 +309,8 @@ def process_page(db, page: m.Page, from_stage: str = "quality", forced: bool = F
         page = db.get(m.Page, page.id)
         if page is None:  # deleted meanwhile (its document was purged)
             return
-        page.status, page.error, page.tier = "error", f"{e}\n{traceback.format_exc()[-1500:]}", "low"
+        page.status, page.tier = "error", "low"
+        page.error = failure_code(e) or f"{e}\n{traceback.format_exc()[-1500:]}"
         db.commit()
 
 
@@ -419,7 +442,8 @@ def _process_image_page(db, page: m.Page, run: PageRun, forced: bool, rescue: li
     stages are estimated, manual ones taken from the recipe; `rescue`: crop candidates still to try when the chosen
     crop holds no text (see _rescue_candidates)."""
     rec = run.recipe
-    orig = load_original(page)
+    notes = []
+    orig = load_original(page, notes)
     # 2. acceptance first, on the whole photo: one the classifier is sure is not a document is rejected here,
     # with nothing else done to it (no crop, no flattening, no OCR)
     gate = D.available()
@@ -437,6 +461,9 @@ def _process_image_page(db, page: m.Page, run: PageRun, forced: bool, rescue: li
     flat = _flatten_stage(run, upright)
     if want_quality:
         q = C.quality(orig, page=flat)
+        if "truncated" in notes:  # only the part of the file that came: to be looked at
+            q["flags"].append("truncated")
+            q["tier"] = "low"
         run.record("quality", "done", q.pop("tier"), "classic", **q)
     _record_flatten(run, flat)
     if not gate:  # without the classifier: the text / colour heuristic, which needs the cropped page
@@ -1224,7 +1251,7 @@ def process_document(document_id: int) -> None:
             db.rollback()
             log.exception("document %s failed", document_id)
             doc = db.get(m.Document, document_id)
-            doc.status, doc.status_detail = "error", str(e)[:2000]
+            doc.status, doc.status_detail = "error", (failure_code(e) or str(e))[:2000]
             db.commit()
             return
         if todo:

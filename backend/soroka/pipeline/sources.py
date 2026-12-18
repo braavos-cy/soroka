@@ -5,12 +5,13 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 
 import cv2
 import numpy as np
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
-from PIL import Image, ImageOps
+from PIL import Image, ImageFile, ImageOps
 
 try:
     import pillow_heif
@@ -20,51 +21,131 @@ except ImportError:  # pragma: no cover
 
 MAX_PIXELS = 60_000_000
 Image.MAX_IMAGE_PIXELS = 200_000_000
+# Larger pictures that only decode at full size (PNG, TIFF, HEIC, WebP: only a JPEG can be decoded reduced) are
+# refused. Decoding one takes ~4 bytes per pixel before it can be reduced: a 144 MP PNG of 450 KB took 1.7 GB, and a
+# 400 MP one (still let through by Pillow's bomb check) more than the worker's 3 GB, killing whatever job held it.
+MAX_DECODE_PIXELS = 120_000_000
+
+
+class ImageTooLarge(ValueError):
+    """A picture too large to decode (MAX_DECODE_PIXELS, or Pillow's decompression bomb limit)."""
+
+
+class ImageUnreadable(ValueError):
+    """A picture with nothing in it that decodes (not an image, or cut off before its first rows)."""
+
+
+class OfficeConversionFailed(RuntimeError):
+    """LibreOffice could not turn the file into a PDF (a damaged or password-protected office file)."""
 
 
 MAX_FRAMES = 1000  # pages taken from one multi-page image (a TIFF): the rest are left out
 
 
+def _open(data: bytes) -> Image.Image:
+    try:
+        return Image.open(io.BytesIO(data))
+    except Image.DecompressionBombError as e:
+        raise ImageTooLarge(str(e)) from None
+
+
 def image_frame_count(data: bytes) -> int:
     """Pages of an image file: frames of a multi-page TIFF (at most MAX_FRAMES), 1 for anything else (a GIF's
     animation frames are not pages). Read from the headers, nothing is decoded."""
-    im = Image.open(io.BytesIO(data))
+    im = _open(data)
     if (im.format or "").upper() == "GIF":
         return 1
     return max(1, min(MAX_FRAMES, getattr(im, "n_frames", 1)))
 
 
-def decode_image(data: bytes, index: int = 0) -> np.ndarray:
-    """One page of an image file, EXIF orientation applied (and thus stripped), at most MAX_PIXELS. Only that frame
-    is decoded, and a very large picture is decoded reduced: all frames of a TIFF used to be held at full size at
-    once (a small file with many large frames took more memory than the worker has)."""
-    im = Image.open(io.BytesIO(data))
+_TRUNCATED = threading.Lock()  # Pillow's switch for cut-off files is global: one decode at a time turns it on
+
+
+def _load(data: bytes, index: int, truncated_ok: bool) -> tuple[Image.Image, bool]:
+    """The frame decoded, reduced while decoding when the format allows it; and whether it had to be decoded at
+    full size although it is larger than MAX_PIXELS."""
+    im = _open(data)
     if index:
         im.seek(index)
     px = im.width * im.height
     if px > MAX_PIXELS:
         if (im.format or "").upper() == "JPEG":
             im.draft("RGB", (im.width // 2, im.height // 2))  # decoded at a fraction of its size (1/2, 1/4, 1/8)
-        else:
-            f = int((px / MAX_PIXELS) ** 0.5)  # whole-number reduction while decoding; the exact fit comes below
-            if f >= 2:
-                im = im.reduce(f)
-    fr = im
+        elif px > MAX_DECODE_PIXELS:
+            raise ImageTooLarge(f"{im.width}x{im.height} {im.format}")
+    if truncated_ok:
+        with _TRUNCATED:
+            ImageFile.LOAD_TRUNCATED_IMAGES = True
+            try:
+                im.load()
+            finally:
+                ImageFile.LOAD_TRUNCATED_IMAGES = False
+    else:
+        im.load()
+    if px > MAX_PIXELS and (im.format or "").upper() != "JPEG":
+        f = int((px / MAX_PIXELS) ** 0.5)  # whole-number reduction; the exact fit comes in decode_image
+        if f >= 2:
+            im = im.reduce(f)  # the full-size picture is let go here
+        return im, True
+    return im, False
+
+
+CUT_OFF_ROWS = 16  # the band being decoded when the data ran out (a JPEG's row of 8x8 / 16x16 blocks): partly junk
+
+
+def _cut_off_part(im: Image.Image) -> Image.Image | None:
+    """A cut-off file decoded as far as it goes: the rows it did not reach (all one colour: the decoder's filling)
+    dropped, and the last band before them. None when (next to) nothing was reached."""
+    a = np.asarray(im)
+    rows = a.reshape(a.shape[0], -1)
+    filled = (rows == rows[-1:, :1]).all(axis=1)  # rows entirely the colour of the last pixel
+    reached = np.flatnonzero(~filled)
+    end = int(reached[-1]) + 1 - CUT_OFF_ROWS if len(reached) else 0
+    if end < 2 * CUT_OFF_ROWS:
+        return None
+    return im.crop((0, 0, im.width, end))
+
+
+def decode_image(data: bytes, index: int = 0, notes: list | None = None) -> np.ndarray:
+    """One page of an image file, EXIF orientation applied (and thus stripped), at most MAX_PIXELS. Only that frame
+    is decoded, and a very large picture is decoded reduced: all frames of a TIFF used to be held at full size at
+    once (a small file with many large frames took more memory than the worker has). A picture too large to decode
+    in memory raises ImageTooLarge. A cut-off file (a photo whose transfer broke off) gives the part that is there
+    and adds "truncated" to `notes`: it failed the whole document, with nothing to show. "reduced" in `notes`: the
+    picture was decoded at full size to be made smaller (worth keeping the smaller copy: see runner._split)."""
     try:
-        fr = ImageOps.exif_transpose(fr)  # returns a transposed copy; EXIF orientation dropped
+        im, reduced = _load(data, index, False)
+    except OSError as e:
+        if "truncated" not in str(e):
+            raise
+        im, reduced = _load(data, index, True)
+        im = _cut_off_part(im)
+        if im is None:
+            raise ImageUnreadable("nothing decodes before the file is cut off") from None
+        if notes is not None:
+            notes.append("truncated")
+    if reduced and notes is not None:
+        notes.append("reduced")
+    try:
+        ImageOps.exif_transpose(im, in_place=True)  # EXIF orientation dropped (no copy when there is none)
     except Exception:  # noqa: BLE001 - broken EXIF must not block ingest
-        fr = fr.copy()
-    if fr.mode in ("RGBA", "LA", "P"):
-        fr = fr.convert("RGBA")
-        bg = Image.new("RGB", fr.size, (255, 255, 255))
-        bg.paste(fr, mask=fr.split()[-1])
-        fr = bg
-    elif fr.mode != "RGB":
-        fr = fr.convert("RGB")
-    if fr.width * fr.height > MAX_PIXELS:
-        s = (MAX_PIXELS / (fr.width * fr.height)) ** 0.5
-        fr = fr.resize((int(fr.width * s), int(fr.height * s)), Image.LANCZOS)
-    return cv2.cvtColor(np.asarray(fr), cv2.COLOR_RGB2BGR)
+        pass
+    # the size cap before any change of colour mode (a grey or palette picture is 1 byte a pixel, RGB 4 in Pillow)
+    if im.mode in ("1", "P"):  # resized only by picking pixels: made smooth first
+        im = im.convert("RGBA" if im.mode == "P" else "L")
+    if im.width * im.height > MAX_PIXELS:
+        s = (MAX_PIXELS / (im.width * im.height)) ** 0.5
+        im = im.resize((int(im.width * s), int(im.height * s)), Image.LANCZOS)
+    if im.mode in ("RGBA", "LA", "PA"):
+        im = im.convert("RGBA")
+        bg = Image.new("RGB", im.size, (255, 255, 255))
+        bg.paste(im, mask=im.split()[-1])
+        im = bg
+    elif im.mode != "RGB":
+        im = im.convert("RGB")
+    a = np.asarray(im)
+    del im  # before the BGR copy: one copy fewer held at once
+    return cv2.cvtColor(a, cv2.COLOR_RGB2BGR)
 
 
 def decode_images(data: bytes) -> list[np.ndarray]:
@@ -402,7 +483,7 @@ def office_to_pdf(data: bytes, filename: str) -> bytes:
                            **_sandboxed(d))
         out = os.path.join(d, "input.pdf")
         if r.returncode != 0 or not os.path.exists(out):
-            raise RuntimeError("libreoffice conversion failed: " + r.stderr.decode(errors="replace")[-300:])
+            raise OfficeConversionFailed("libreoffice conversion failed: " + r.stderr.decode(errors="replace")[-300:])
         with open(out, "rb") as f:
             return f.read()
 

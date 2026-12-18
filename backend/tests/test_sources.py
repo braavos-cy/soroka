@@ -140,3 +140,39 @@ def test_a_scan_with_its_ocr_text_layer_is_not_read_again():
     assert max(abs(a - b) for a, b in zip((x0, y0, x1, y1), (208.3, 712.5, 1041.7, 1129.2))) < 1
     images, covered = pdf_page_images(_pdf(pic + over.replace(b"3 Tr", b"0 Tr"), image=True), 0)
     assert (len(images), covered) == (1, 0)  # visible text over a picture: a caption, the picture may hold more
+
+
+def test_pictures_too_large_to_decode_reduced_are_refused(monkeypatch):
+    """A PNG (or TIFF, HEIC) is decoded at full size before it can be made smaller: one too large is refused before
+    decoding. A JPEG is decoded reduced, whatever its size."""
+    import pytest
+
+    monkeypatch.setattr(sources, "MAX_PIXELS", 10_000)
+    monkeypatch.setattr(sources, "MAX_DECODE_PIXELS", 50_000)
+    for fmt, size, ok in (("PNG", (200, 200), True), ("PNG", (300, 200), False), ("JPEG", (400, 300), True)):
+        buf = io.BytesIO()
+        Image.new("RGB", size, (10, 20, 30)).save(buf, fmt)
+        notes = []
+        if ok:
+            img = decode_image(buf.getvalue(), notes=notes)
+            assert img.shape[0] * img.shape[1] <= 10_000
+            assert notes == (["reduced"] if fmt == "PNG" else [])  # kept reduced at split time (runner._split)
+        else:
+            with pytest.raises(sources.ImageTooLarge):
+                decode_image(buf.getvalue())
+
+
+def test_a_cut_off_photo_gives_the_part_that_came():
+    import numpy as np
+    import pytest
+
+    im = Image.fromarray(np.random.default_rng(1).integers(0, 255, (600, 400, 3), dtype=np.uint8))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=90)
+    data = buf.getvalue()
+    notes = []
+    img = decode_image(data[:len(data) // 3], notes=notes)
+    assert notes == ["truncated"] and img.shape[1] == 400 and 100 < img.shape[0] < 300
+    with pytest.raises(sources.ImageUnreadable):  # headers only: nothing to show
+        decode_image(data[:data.index(b"\xff\xda") + 14])
+    assert decode_image(data, notes=notes).shape[:2] == (600, 400) and notes == ["truncated"]

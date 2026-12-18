@@ -125,6 +125,7 @@ const en = {
   // why a pipeline step needs checking ({n} = a number filled in)
   why_blurry: 'The photo is blurry.', why_dark: 'The photo is too dark.', why_glare: 'There is glare (bright overexposed spots) on the photo.',
   why_low_resolution: 'The image resolution is low ({n} px on the short side), small text may not be readable.',
+  why_truncated: 'The file is cut off (it was not received in full): only the part that came is shown. Upload the whole file again if you have it.',
   why_accept_unsure: 'Not sure this is a document: it doesn\'t clearly look like one or like a regular photo. Choose below.',
   why_accept_unreadable: 'It looks like a page of text, but almost nothing could be read (very blurry or tiny text). Choose below.',
   why_accept_few_words: 'Only {n} readable words were found. Choose below whether this is a document.',
@@ -155,6 +156,12 @@ const en = {
   skip_born_digital: 'Not needed: this page comes from a file that already contains text (PDF, Word, Excel, PowerPoint), so there is no photo to fix.',
   skip_text_from_file: 'Not needed: the text was taken directly from the file, and the page has no pictures to read.',
   skip_scan_text_layer: 'Not needed: this scan was already recognised when it was scanned, and that text was taken from the file.',
+  proc_image_too_large: 'The picture is too large to process (over 120 megapixels). Save it smaller, or as JPEG, and upload it again.',
+  proc_image_unreadable: 'The picture could not be read: the file is damaged or is not a picture.',
+  proc_pdf_unreadable: 'The PDF could not be read: the file is damaged or protected with a password.',
+  proc_office_unreadable: 'The file could not be converted: it is damaged or protected with a password.',
+  proc_pages_failed: 'Pages that could not be processed: {n}',
+  proc_stopped_unexpectedly: 'Processing stopped unexpectedly (the server restarted or ran out of memory). Run it again.',
   ocr_from_file_pics: 'The text was taken directly from the file. OCR read only the pictures on this page ({m}); {n} of them contain text, which was added.',
   ocr_from_file_no_pic_text: 'The text was taken directly from the file. OCR read only the pictures on this page ({n}) and found no text in them.',
   skip_plain_text: 'Not needed: this is a plain-text file.',
@@ -302,6 +309,7 @@ const ru: Partial<Record<Key, string>> = {
   nav_documents: 'Документы', nav_rejected: 'Отклонено', date_from_ph: 'с', date_to_ph: 'по', clear_date: 'Очистить дату', clear_dates: 'Очистить', pick_date: 'Выбрать дату',
   why_blurry: 'Фото размыто.', why_dark: 'Фото слишком тёмное.', why_glare: 'На фото блики (засвеченные участки).',
   why_low_resolution: 'Низкое разрешение ({n} пикс. по короткой стороне), мелкий текст может не читаться.',
+  why_truncated: 'Файл обрезан (пришёл не целиком): показана только та часть, что пришла. Если есть целый файл, загрузите его снова.',
   why_accept_unsure: 'Непонятно, документ ли это: не похоже ни явно на документ, ни на обычное фото. Выберите ниже.',
   why_accept_unreadable: 'Похоже на страницу с текстом, но почти ничего не прочиталось (сильно размыто или очень мелко). Выберите ниже.',
   why_accept_few_words: 'Найдено всего {n} читаемых слов. Выберите ниже, документ ли это.',
@@ -331,6 +339,12 @@ const ru: Partial<Record<Key, string>> = {
   skip_born_digital: 'Не требуется: страница из файла, в котором уже есть текст (PDF, Word, Excel, PowerPoint), — исправлять нечего.',
   skip_text_from_file: 'Не требуется: текст взят прямо из файла, картинок на странице нет.',
   skip_scan_text_layer: 'Не требуется: этот скан был распознан ещё при сканировании, его текст взят из файла.',
+  proc_image_too_large: 'Картинка слишком большая для обработки (больше 120 мегапикселей). Сохраните её поменьше или в JPEG и загрузите снова.',
+  proc_image_unreadable: 'Не удалось прочитать картинку: файл повреждён или это не картинка.',
+  proc_pdf_unreadable: 'Не удалось прочитать PDF: файл повреждён или защищён паролем.',
+  proc_office_unreadable: 'Не удалось преобразовать файл: он повреждён или защищён паролем.',
+  proc_pages_failed: 'Не удалось обработать страниц: {n}',
+  proc_stopped_unexpectedly: 'Обработка неожиданно прервалась (сервер перезапустился или не хватило памяти). Запустите её снова.',
   ocr_from_file_pics: 'Текст взят прямо из файла. Распознавались только картинки на странице ({m}); текст есть в {n} из них, он добавлен.',
   ocr_from_file_no_pic_text: 'Текст взят прямо из файла. Распознавались только картинки на странице ({n}), текста в них нет.',
   skip_plain_text: 'Не требуется: это обычный текстовый файл.',
@@ -368,6 +382,16 @@ export function errText(t: T, detail: string | null | undefined): string {
   if (rule !== 'pw_rule_' + detail) return t('err_password_policy') + ' ' + rule
   // a code with no words of its own (an internal one) is not shown as such; any other text is a message already
   return /^[a-z][a-z0-9_]*$/.test(detail) ? t('err_failed') : detail
+}
+/** Why a document or page failed, in words: the codes of pipeline/runner.py (failure_code) and the texts of
+ *  pipeline/control.py; any other text (a technical error) as it is. */
+export function procText(t: T, detail: string): string {
+  const own = t('proc_' + detail)
+  if (own !== 'proc_' + detail) return own
+  const n = /^(\d+) page\(s\) failed$/.exec(detail)
+  if (n) return t('proc_pages_failed').replace('{n}', n[1])
+  if (detail.startsWith('Processing stopped unexpectedly')) return t('proc_stopped_unexpectedly')
+  return detail
 }
 /** "3 documents"; Russian: 1 документ, 2–4 документа, 5+ документов (11–14 → документов). Forms in `key` are '|'-separated. */
 export function plural(t: T, lang: Lang, n: number, key: string): string {

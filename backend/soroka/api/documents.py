@@ -1010,7 +1010,7 @@ def _original_thumb(pg: m.Page) -> str:
     key = f"pages/{pg.id}/original-thumb.jpg"
     if not storage().exists(key):
         with _DRAW:
-            img = load_original(pg)
+            img = _load_original(pg, load_original)
             if img is None:
                 raise HTTPException(404, "not_ready")
             h, w = img.shape[:2]
@@ -1021,13 +1021,23 @@ def _original_thumb(pg: m.Page) -> str:
     return key
 
 
+def _load_original(pg: m.Page, load_original):
+    """The page as it came in; a picture too large to decode in memory (see sources.MAX_DECODE_PIXELS) is refused,
+    not decoded at full size in the API's memory."""
+    from ..pipeline.sources import ImageTooLarge
+    try:
+        return load_original(pg)
+    except ImageTooLarge:
+        raise HTTPException(422, "image_too_large") from None
+
+
 def _drawn_original(pg: m.Page) -> Response:
     """A scanned PDF page as it came in, drawn from the PDF (no original is stored for it)."""
     import cv2
 
     from ..pipeline.runner import load_original
     with _DRAW:
-        img = load_original(pg)
+        img = _load_original(pg, load_original)
         ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])
     return Response(buf.tobytes(), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 

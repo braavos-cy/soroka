@@ -1,7 +1,7 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
-import { errText, useT } from '../i18n'
+import { errText, procText, useT } from '../i18n'
 import { folderPath, folderTree, useStore } from '../store'
 import { FileName, FolderSelect, fmtBytes, fmtDate, PageThumb, TagAdder, TagChips, TierBadge } from '../components/Pickers'
 import { Menu, pressable, Select, useDialog } from '../components/ui'
@@ -287,7 +287,7 @@ export default function DocumentView() {
         </div>}
         <div className="stage-area">
           {page ? <PageCanvas page={page} q={q} at={at} mode={mode} original={doc?.status === 'rejected' || (page.status === 'ready' && !page.has_image)} preview={preview} edit={(stage: string, v: any, reset?: boolean) => { edit(stage, v, reset); setMode('result') }} onCancelEdit={() => setMode('result')} />
-            : <div className="muted stage-msg">{doc.pages.length ? t('loading') : <><Loader2 size={16} className="spin" /> {doc.status_detail || t('not_ready')}</>}</div>}
+            : <div className="muted stage-msg">{doc.pages.length ? t('loading') : <>{doc.status !== 'error' && <Loader2 size={16} className="spin" />} {doc.status_detail ? procText(t, doc.status_detail) : t('not_ready')}</>}</div>}
         </div>
         <div className="side">
           <div className="tabs">
@@ -548,7 +548,7 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
     return structure.words.filter((w: any) => norm(w.text).split(/[^\p{L}\p{N}]+/u).some((x) => x && stems.some((s) => x.startsWith(s))))
   }, [structure, q])
 
-  if (page.status === 'error') return <div className="card err" style={{ maxWidth: 600 }}><b>{t('page_error')}</b><pre className="small" style={{ whiteSpace: 'pre-wrap' }}>{page.error}</pre></div>
+  if (page.status === 'error') return <div className="card err" style={{ maxWidth: 600 }}><b>{t('page_error')}</b><pre className="small" style={{ whiteSpace: 'pre-wrap' }}>{procText(t, page.error || '')}</pre></div>
   if (mode === 'crop' && page.original_url) return <Suspense fallback={null}><CropEditor page={page} onApply={(v) => edit('crop', v)} onCancel={onCancelEdit} /></Suspense>
   if (mode === 'mesh' && page.flatten_source_url) return <Suspense fallback={null}><MeshEditor page={page} onApply={(mesh) => edit('dewarp', { mesh })}
     onReset={() => edit('dewarp', { mesh: null })} onCancel={onCancelEdit} /></Suspense>
@@ -1081,7 +1081,7 @@ function InfoPanel({ doc, onFolder, q = '', focus = '', page, pageNo = null }: {
           : <span>{doc.folder_id ? folderPath(folders, doc.folder_id) : t('not_in_folders')}</span>}
         <span>{t('uploaded')}</span><span>{fmtDate(doc.received_at, true)}</span>
         <span>{t('modified')}</span><span>{fmtDate(doc.updated_at, true)}</span>
-        <span>{t('status')}</span><span>{t(doc.status === 'rejected' ? 'status_rejected' : doc.status)}{doc.status_detail && doc.status !== 'ready' && <span className="muted small"> · {doc.status_detail}</span>}</span>
+        <span>{t('status')}</span><span>{t(doc.status === 'rejected' ? 'status_rejected' : doc.status)}{doc.status_detail && doc.status !== 'ready' && <span className="muted small"> · {procText(t, doc.status_detail)}</span>}</span>
         {doc.language && <><span>{t('languages')}</span><span>{langNames(t, doc.language)}</span></>}
         {doc.rejected && <><span>{t('expires')}</span><span>{fmtDate(doc.rejected.expires_at, true)} ({t('reject_' + doc.rejected.reason)})</span></>}
         {ev?.chat_name && <><span>{t('chat')}</span><span className={fc('chat')}><Marked text={ev.chat_name} q={q} /></span></>}
