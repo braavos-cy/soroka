@@ -545,6 +545,13 @@ function PipelinePanel({ page, edit, post, setMode, mode, setPreview }: any) {
   const isImage = page.kind === 'image'
   const hist = page.history || []
   const curIdx = hist.findIndex((h: any) => h.current)
+  const steps = historySteps(hist)
+  const curStep = steps.findIndex((g) => curIdx >= g.from && curIdx <= g.to)
+  const goto = (i: number) => post(`/api/pages/${page.id}/recipe/goto`, { version: hist[i].version })
+  // one user action is one step: the edit and the automatic re-run it caused (see historySteps). Undo goes to the end
+  // of the step before, redo to the end of this step (a step stopped half-way) or of the next one
+  const undoTo = curStep > 0 ? steps[curStep - 1].to : -1
+  const redoTo = curStep < 0 ? -1 : curIdx < steps[curStep].to ? steps[curStep].to : curStep < steps.length - 1 ? steps[curStep + 1].to : -1
   const busy = ['queued', 'processing'].includes(page.status)
   // a plain-text file goes through none of the steps: say so instead of listing them all as skipped
   if (page.kind === 'text') {
@@ -557,8 +564,8 @@ function PipelinePanel({ page, edit, post, setMode, mode, setPreview }: any) {
         <TierBadge tier={page.reviewed ? 'high' : page.tier} status={page.status} />
         {page.reviewed && <span className="small muted icon-text"><Check size={13} /> {t('reviewed')}</span>}
         <span className="spacer" />
-        <button title={t('undo')} disabled={busy || curIdx <= 0} onClick={() => post(`/api/pages/${page.id}/recipe/goto`, { version: hist[curIdx - 1].version })}><Undo2 size={15} /></button>
-        <button title={t('redo')} disabled={busy || curIdx < 0 || curIdx >= hist.length - 1} onClick={() => post(`/api/pages/${page.id}/recipe/goto`, { version: hist[curIdx + 1].version })}><Redo2 size={15} /></button>
+        <button title={t('undo')} disabled={busy || undoTo < 0} onClick={() => goto(undoTo)}><Undo2 size={15} /></button>
+        <button title={t('redo')} disabled={busy || redoTo < 0} onClick={() => goto(redoTo)}><Redo2 size={15} /></button>
         {isImage && <button title={t('reset_auto')} disabled={busy} onClick={() => post(`/api/pages/${page.id}/reset`)}><RotateCcw size={15} /> {t('auto')}</button>}
         {!page.reviewed && <button title={t('mark_reviewed')} disabled={busy} onClick={() => post(`/api/pages/${page.id}/review`, { action: 'accept' })}><CheckCheck size={15} /> {t('accept')}</button>}
       </div>
@@ -593,19 +600,40 @@ function PipelinePanel({ page, edit, post, setMode, mode, setPreview }: any) {
       })}
       <div className="page-pad">
         <h3>{t('history')}</h3>
-        {hist.slice().reverse().map((h: any) => (
-          <div key={h.id} className="small row" style={{ padding: '2px 0' }}>
-            <span style={{ fontWeight: h.current ? 700 : 400 }}>v{h.version}</span>
-            <span className="muted">{h.note}</span><span className="spacer" />
-            <span className="muted">{fmtDate(h.created_at, true)}</span>
-            {/* the current version keeps an invisible restore button, so all timestamps line up */}
-            <button className="link" style={h.current ? { visibility: 'hidden' } : undefined} disabled={h.current} tabIndex={h.current ? -1 : undefined} aria-hidden={h.current || undefined}
-              onClick={() => post(`/api/pages/${page.id}/recipe/goto`, { version: h.version })} title={t('restore')}><History size={14} /></button>
-          </div>
-        ))}
+        {steps.map((g, i) => ({ g, i })).reverse().map(({ g, i }) => {
+          const cur = i === curStep
+          return (
+            <div key={hist[g.from].id} className="small row" style={{ padding: '2px 0' }}>
+              <span style={{ fontWeight: cur ? 700 : 400 }}>{historyLabel(t, hist[g.from].note, i)}</span><span className="spacer" />
+              <span className="muted">{fmtDate(hist[g.from].created_at, true)}</span>
+              {/* the current step keeps an invisible restore button, so all timestamps line up */}
+              <button className="link" style={cur ? { visibility: 'hidden' } : undefined} disabled={cur} tabIndex={cur ? -1 : undefined} aria-hidden={cur || undefined}
+                onClick={() => goto(g.to)} title={t('restore')}><History size={14} /></button>
+            </div>
+          )
+        })}
       </div>
     </div>
   )
+}
+
+/** The page's recipe versions as the user's steps. An edit (or a reset) is followed by the automatic re-run of the
+ *  stages after it, which stores its result as an "auto" version: the two are one step. Undo going back one version
+ *  landed on the edit itself, so a rotation could never be undone. A run of its own (processed again) is a step. */
+function historySteps(hist: { note: string }[]): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = []
+  hist.forEach((h, i) => {
+    if (i > 0 && h.note === 'auto' && hist[i - 1].note !== 'auto') out[out.length - 1].to = i
+    else out.push({ from: i, to: i })
+  })
+  return out
+}
+
+function historyLabel(t: (k: string) => string, note: string, i: number): string {
+  const [kind, stage] = note.split(':')
+  if (kind === 'edit' || kind === 'reset') return t('hist_' + kind) + ': ' + t('stage_' + stage)
+  const own = t('hist_' + kind)
+  return own !== 'hist_' + kind ? own : i === 0 ? t('hist_initial') : note
 }
 
 function Signals({ info }: { info: any }) {

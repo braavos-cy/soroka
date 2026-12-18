@@ -267,7 +267,7 @@ def process_page(db, page: m.Page, from_stage: str = "quality", forced: bool = F
         run.write_candidates()
         page.stages = run.stages
         if json.dumps(run.recipe, sort_keys=True) != run.old_recipe:
-            add_version(db, page, run.recipe, note="auto")
+            _store_recipe(db, page, run)
         page.rendered_recipe_id = page.current_recipe_id
         page.tier = worst(s.get("tier") for s in run.stages.values() if s.get("status") != "skipped")
         page.status = "ready"
@@ -289,6 +289,19 @@ def process_page(db, page: m.Page, from_stage: str = "quality", forced: bool = F
             return
         page.status, page.error, page.tier = "error", f"{e}\n{traceback.format_exc()[-1500:]}", "low"
         db.commit()
+
+
+def _store_recipe(db, page: m.Page, run: PageRun) -> None:
+    """The run's recipe, changed by what it estimated: a new "auto" version after the one it ran from. Not when it
+    re-rendered a version in the middle of the history (undo / redo, rendered from OCR on): that version is updated
+    in place. A new version there went to the end of the history, after the very edit being undone, and the next
+    undo stepped back onto that edit (rotate, undo: still turned; every undo added one more version). What such a
+    render changes is derived from the version itself (the mesh and the turn it was drawn for), nothing estimated."""
+    latest = db.query(m.Recipe.id).filter_by(page_id=page.id).order_by(m.Recipe.version.desc()).limit(1).scalar()
+    if run.from_idx >= stage_index("ocr") and latest != run.recipe_id:
+        db.get(m.Recipe, run.recipe_id).data = copy.deepcopy(run.recipe)  # a new object: JSON is saved when replaced
+        return
+    add_version(db, page, run.recipe, note="auto")
 
 
 def _drop_written(run: "PageRun | None") -> None:

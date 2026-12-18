@@ -119,6 +119,14 @@ def test_undo_on_a_finished_page_renders_the_chosen_version(api):
     page = api.page(pid)
     assert page["recipe_version"] == before_edit  # rendered as it is: no new automatic version (redo stays)
     assert page["recipe"]["orientation"]["manual"] is False
+    # the edit itself (before its automatic re-run): rendering it changes the mesh's turn, which was stored as a new
+    # version at the end of the history, after the edit, and the next undo landed on the edit again
+    n = len(hist)
+    assert api.post(f"/api/pages/{pid}/recipe/goto", json={"version": hist[edit_at]["version"]}).status_code == 200
+    run_jobs()
+    page = api.page(pid)
+    assert len(page["history"]) == n and page["recipe_version"] == hist[edit_at]["version"]
+    assert page["recipe"]["orientation"]["angle"] == 180
 
 
 # ---------------------------------------------------------------- folder delete vs. Rejected
