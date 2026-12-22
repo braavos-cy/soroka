@@ -239,6 +239,13 @@ function SearchBox() {
     // 400 ms: typed at normal speed, the word in between ("te" on the way to "test") is not searched and shown
     typing.current = window.setTimeout(() => runSearch(v.trim()), 400)
   }
+  // a folder was opened (sidebar, folder card): it takes the search out of the address; here the box is emptied and
+  // a search still waiting for the typing pause is dropped
+  useEffect(() => {
+    const h = () => { window.clearTimeout(typing.current); setQ('') }
+    window.addEventListener('soroka:end-search', h)
+    return () => window.removeEventListener('soroka:end-search', h)
+  }, [])
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
     window.clearTimeout(typing.current)

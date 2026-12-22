@@ -602,9 +602,11 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
     click: (d) => actsNow.current.click(d), toggle: (id) => actsNow.current.toggle(id),
     dragStart: (e, d) => actsNow.current.dragStart(e, d), rescue: (id) => actsNow.current.rescue(id), restore: (id) => actsNow.current.restore(id),
   }), [])
+  // opening a folder ends a search, also one typed but not made yet
+  const openFolder = (id: number) => { window.dispatchEvent(new Event('soroka:end-search')); setParam('folder', String(id)) }
   const folderActsNow = useRef<FolderActs>(null as any)
   folderActsNow.current = {
-    click: (id) => (selecting ? folderToggle(id) : setParam('folder', String(id))), toggle: (id) => folderToggle(id),
+    click: (id) => (selecting ? folderToggle(id) : openFolder(id)), toggle: (id) => folderToggle(id),
     dragStart: folderDragStart, drop: dropOnFolder, over: setDropOver,
   }
   const folderActs = useMemo<FolderActs>(() => ({

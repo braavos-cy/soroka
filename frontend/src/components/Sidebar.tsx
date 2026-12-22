@@ -83,8 +83,11 @@ export default function Sidebar() {
     const qs = p.toString()
     nav(base + (qs ? '?' + qs : ''))
   }
-  // folders (and All documents) always open the documents view
-  const selectFolder = (id: number | 'none' | 'root' | null) => go((p) => { id == null ? p.delete('folder') : p.set('folder', String(id)) }, false)
+  // folders (and All documents) always open the documents view, and end a search: the folder's contents are shown
+  const selectFolder = (id: number | 'none' | 'root' | null) => {
+    window.dispatchEvent(new Event('soroka:end-search'))
+    go((p) => { p.delete('q'); id == null ? p.delete('folder') : p.set('folder', String(id)) }, false)
+  }
   const onDocs = loc.pathname === '/'
 
   // create immediately with a unique default name, then edit the name in place
@@ -114,7 +117,7 @@ export default function Sidebar() {
       if (!ok) return
       try { await api(`/api/folders/${f.id}?confirm=true`, { method: 'DELETE' }) } catch (e2: any) { return toast(e2.detail) }
     }
-    if (sel === f.id) selectFolder(null)
+    if (sel === f.id) go((p) => p.delete('folder'), false) // not selectFolder: a search stays
     reload(); window.dispatchEvent(new Event('soroka:reload'))
   }
   // target: a folder, null = All documents (folders dropped there go to the top level), 'none' = Not in folders
