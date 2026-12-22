@@ -682,11 +682,12 @@ def _deskew_stage(run: PageRun, img: np.ndarray) -> np.ndarray:
     return C.rotate_small(img, d["angle"])
 
 
-def _cleanup_stage(run: PageRun, img: np.ndarray) -> np.ndarray:
-    """8. cleanup: the page in its colour mode with the background evened out."""
+def _cleanup_stage(run: PageRun, img: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """8. cleanup: the page in its colour mode with the background evened out, as shown and as read (see
+    _cleaned)."""
     cl = run.recipe["cleanup"]
     if run.auto("cleanup"):
-        mode, info = C.choose_cleanup_mode(C.whiten(C.downscale(img, 1200)[0]))
+        mode, info = C.choose_cleanup_mode(C.whiten(C.downscale(img, 1200)[0], fill=False))
         cl.update({"mode": mode, "strength": 1.0})
         run.set_auto_value("cleanup", mode)
         run.record("cleanup", "done", "high", "background_division", mode=mode, **info)
@@ -695,8 +696,10 @@ def _cleanup_stage(run: PageRun, img: np.ndarray) -> np.ndarray:
     return _cleaned(img, cl)
 
 
-def _cleaned(img: np.ndarray, cl: dict) -> np.ndarray:
-    return C.cleanup(img, cl["mode"] or "gray", float(cl["strength"]))
+def _cleaned(img: np.ndarray, cl: dict) -> tuple[np.ndarray, np.ndarray]:
+    """The cleaned page as shown (photos, stamps and coloured areas keep their colour) and as OCR reads it (those
+    areas whitened away: it read a little more that way); see C.cleanup_pair. Often the same image."""
+    return C.cleanup_pair(img, cl["mode"] or "gray", float(cl["strength"]))
 
 
 def _consistency_stage(db, page: m.Page, run: PageRun, flat: np.ndarray, img: np.ndarray,
@@ -813,7 +816,7 @@ def _acceptance_with_ocr(db, run: PageRun, result: dict, white: float = 0.0) -> 
 def _normalized(img: np.ndarray, max_side: int = 2200) -> np.ndarray:
     """Background-normalized grey page (shadows, low light and colour casts removed) for OSD / quick OCR."""
     small, _ = C.downscale(img, max_side)
-    return C.gray(C.whiten(small))
+    return C.gray(C.whiten(small, fill=False))
 
 
 def _estimate_orientation(img: np.ndarray) -> tuple[int, str, dict]:
@@ -947,16 +950,24 @@ def read_page(path: str, clean: np.ndarray, langs: str, dpi: int, auto: bool) ->
     return res, text, lang, passes, reread
 
 
-def _ocr_and_outputs(db, page: m.Page, run: PageRun, clean: np.ndarray) -> dict:
+def _ocr_and_outputs(db, page: m.Page, run: PageRun, cleaned: tuple[np.ndarray, np.ndarray]) -> dict:
+    """OCR, layout and the page's outputs. cleaned: the page as shown (stored, and the picture of the PDF) and as
+    OCR reads it (the same size; see _cleaned)."""
     rec = run.recipe
-    clean = _capped(clean, rec["cleanup"]["mode"] == "bw")
+    bw = rec["cleanup"]["mode"] == "bw"
+    clean = _capped(cleaned[0], bw)
+    read = clean if cleaned[1] is cleaned[0] else _capped(cleaned[1], bw)
     h, w = clean.shape[:2]
     dpi = int(max(150, min(600, w / 8.27)))  # assume an A4-ish page width for the PDF page size
-    ext = ".png" if rec["cleanup"]["mode"] == "bw" else ".jpg"
+    ext = ".png" if bw else ".jpg"
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "page" + ext)
         _write_page_image(path, clean, dpi)
-        res, text, lang, passes, reread = read_page(path, clean, rec["ocr"]["langs"], dpi, run.auto("ocr"))
+        read_path = path
+        if read is not clean:
+            read_path = os.path.join(d, "read" + ext)
+            _write_page_image(read_path, read, dpi)
+        res, text, lang, passes, reread = read_page(read_path, read, rec["ocr"]["langs"], dpi, run.auto("ocr"))
         with open(path, "rb") as f:
             img_bytes = f.read()
     ocr_tier = "high" if res["mean_conf"] >= 80 else ("medium" if res["mean_conf"] >= 60 else "low")

@@ -441,6 +441,34 @@ each, under shared load).
   its bend, and with it the crop mode and the flattening. Not taken: it would need the eval sets and the 96-page
   real study set to show it is not worse, not merely different.
 
+## 2026-12-22 — cleanup: coloured and dark areas no longer whitened from the middle out
+
+**Problem.** Cleanup divides each colour channel by a paper estimate taken as the brightest value in a window of
+1/60 of the page (~15 px at 900 px), then smoothed. Inside any area wider than that window the brightest value is
+the area itself, so it was divided away: a red stamp or coat of arms lost green and blue from the middle out and
+became a pink-white "hole" with a coloured rim; a 40 px green bar, a 120 px blue box and a 300 px red stamp all
+went white in the middle (synthetic test); a dark grey block went from 60 to 255. Real pages: passport photos
+washed out and ghostly (faces in pink/cyan noise), the red coat of arms on a passport cover pink and hollow.
+
+**Change** (`cv.py`: `_wide_areas`, `_paper_levels`, `cleanup_pair`). Areas that are not paper, i.e. coloured
+relative to the paper's own tint (saturation > 0.22 after white-balancing to it) or far darker than the paper
+nearby (< 0.45), and that survive an opening with the window size (text does not), get the paper level filled in
+from the paper around them (inpainted at 1/3 size, blended over a soft edge). On the area itself only the light is
+evened out, the same for all channels (divided per channel by pink passport paper, faces and white photo
+backgrounds turned cyan); the paper around it is still evened out per channel (else a pink haze stayed around
+it). The gray stretch and the bw threshold take their levels from the page without those areas (with them, faint
+red labels came out paler). Over 60 % of the page (coloured paper): unchanged.
+
+**OCR reads the old image.** On 70 real pages (cropped, flattened and deskewed as in the pipeline), OCR on the new
+image found 1240 confident words (≥ 60, 3+ letters) against 1263: photos and coloured patterns left in give it
+more to misread, and tinted patterns keep a little tint. So OCR (and the colour-mode choice and the orientation
+check) keep the plain whitening, and only the image shown, stored and used as the PDF's picture (the PDF's text
+layer comes from OCR) gets the new one. Black and white also shows the plain one: a photo kept dark became a
+black silhouette there. Verified pixel-identical to the previous code for what OCR reads: 480/480 cases on the
+synthetic sets (80 pages x 3 modes x 2 strengths) and 69/69 real pages, colour-mode choice the same on all; so
+the OCR A/B is unchanged by construction. The shown image changes on 50/69 real pages, most only in small spots.
+Cost: ~0.04 s per A4 page (one paper estimate serves both images). Tests: `tests/test_cleanup.py`.
+
 ## Known gaps / next steps
 
 - 2/40 hard-set documents are still rejected (1/40 with branch `crop-choice-agreement`, see 2026-11-25): dark,

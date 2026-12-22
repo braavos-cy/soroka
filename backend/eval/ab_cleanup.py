@@ -20,11 +20,14 @@ def stretch_soft(g):
 
 
 VARIANTS = {
-    "current": lambda img: C.cleanup(img, "gray", 1.0),
-    "whiten_only": lambda img: C.gray(C.whiten(img)),
-    "whiten_soft": lambda img: stretch_soft(C.gray(C.whiten(img))),
+    "current": lambda img: C.cleanup_pair(img, "gray", 1.0)[1],  # what OCR reads
+    "shown": lambda img: C.cleanup(img, "gray", 1.0),  # the page as shown (wide areas kept)
+    "whiten_only": lambda img: C.gray(C.whiten(img, fill=False)),
+    "whiten_soft": lambda img: stretch_soft(C.gray(C.whiten(img, fill=False))),
     "raw_gray": lambda img: C.gray(img),
 }
+if os.environ.get("VARIANTS"):  # e.g. VARIANTS=current,shown: only these
+    VARIANTS = {k: VARIANTS[k] for k in os.environ["VARIANTS"].split(",")}
 d = sys.argv[1]
 sub = sys.argv[2] if len(sys.argv) > 2 else "doc_"
 tot = {k: [] for k in VARIANTS}

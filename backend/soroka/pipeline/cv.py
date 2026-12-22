@@ -1053,22 +1053,95 @@ def text_line_curvature(img: np.ndarray) -> float:
 
 
 # ---------------------------------------------------------------- 8. cleanup
+WHITEN_SIDE = 900  # the background is estimated at this size
+
+
 def _background(ch: np.ndarray) -> np.ndarray:
-    small, s = downscale(ch, 900)
-    k = max(3, int(min(small.shape) / 60) | 1)
-    bg = cv2.dilate(small, np.ones((k, k), np.uint8))
-    bg = cv2.medianBlur(bg, 21)
-    return cv2.resize(bg, (ch.shape[1], ch.shape[0]), interpolation=cv2.INTER_LINEAR)
+    """The paper's brightness around each pixel of one channel (at WHITEN_SIDE): the brightest value nearby (ink is
+    thinner than the window, so the paper around it wins), smoothed."""
+    k = max(3, int(min(ch.shape) / 60) | 1)
+    return cv2.medianBlur(cv2.dilate(ch, np.ones((k, k), np.uint8)), 21)
 
 
-def whiten(img: np.ndarray) -> np.ndarray:
-    chans = cv2.split(img) if img.ndim == 3 else [img]
+def _wide_areas(small: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Places (at WHITEN_SIDE) where `_background` is wrong: areas that are not paper and wider than its window, as
+    a mask (uint8 0/1) grown by the reach of its smoothing, and the areas themselves (not grown). Inside such an area the brightest value nearby is the
+    area itself, so dividing by it made the area white from the middle out: coloured areas (stamps, coloured boxes,
+    bars) lost their colour leaving a coloured rim around a white hole, and large dark areas (a passport photo, a
+    filled box) turned white. Not paper: coloured (relative to the paper's own tint) or much darker than the paper
+    nearby. Text is thinner than the window and is not counted; gradual shadows stay paper unless very deep."""
+    f = small.astype(np.float32)
+    if f.ndim == 2:
+        f = f[..., None]
+    lum = f.max(axis=2)
+    ref = np.median(f[lum >= np.percentile(lum, 70)], axis=0)  # the paper's colour
+    wb = f * (255.0 / np.maximum(ref, 1))  # white-balanced to that paper
+    L = wb.max(axis=2)
+    sat = (L - wb.min(axis=2)) / np.maximum(L, 1)
+    big = max(15, int(min(small.shape[:2]) / 6) | 1)  # the paper's level from further away than any one area
+    far = cv2.GaussianBlur(cv2.dilate(L, np.ones((big, big), np.uint8)), (0, 0), big / 4)
+    other = ((sat > 0.22) & (L > 25)) | (L < 0.45 * far)
+    k = max(3, int(min(small.shape[:2]) / 60) | 1)
+    wide = cv2.morphologyEx(other.astype(np.uint8), cv2.MORPH_OPEN, np.ones((k, k), np.uint8))
+    return cv2.dilate(wide, np.ones((k + 21, k + 21), np.uint8)), wide
+
+
+def _paper_levels(img: np.ndarray) -> tuple[list, list | None, np.ndarray | None]:
+    """The paper level per channel (at WHITEN_SIDE) the plain way (`_background`), and with the wide areas that are
+    not paper filled in from the paper around them (None when there are none), with those areas as a mask of the
+    image's size (bool)."""
+    small, _ = downscale(img, WHITEN_SIDE)
+    plain = [_background(ch) for ch in (cv2.split(small) if small.ndim == 3 else [small])]
+    holes, wide = _wide_areas(small)
+    # none, or over most of the page (coloured paper, a photo of an object): nothing to fill them from
+    if not holes.any() or holes.mean() >= 0.6:
+        return plain, None, None
+    # filled in at a third of the size, all channels at once (the background is smooth; at full size this took
+    # 1 s a page), then blended in over a soft edge so no seam shows where the fill meets the plain estimate
+    h, w = holes.shape
+    q = 3
+    bg3 = cv2.merge(plain) if len(plain) > 1 else plain[0]
+    lo = cv2.resize(bg3, (w // q, h // q), interpolation=cv2.INTER_AREA)
+    lh = cv2.resize(holes, (w // q, h // q), interpolation=cv2.INTER_NEAREST)
+    filled = cv2.resize(cv2.inpaint(lo, lh, max(3, int(min(h, w) / 60 / q)), cv2.INPAINT_TELEA), (w, h),
+                        interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    k = max(3, int(min(h, w) / 60) | 1)
+    a = np.minimum(cv2.GaussianBlur(holes.astype(np.float32), (0, 0), k / 2) * 2, 1)  # blending only over the edge
+    if filled.ndim == 3:
+        # on the area itself only the light is evened out, the same for all channels: its own colours stay.
+        # Divided per channel by tinted paper (pink passport pages), a face or a white photo background turned
+        # cyan. The brightest channel: nothing in it is pushed past white. The paper around such an area is still
+        # evened out per channel (else it stayed pink in a haze around it)
+        neutral = np.repeat(filled.max(axis=2, keepdims=True), 3, axis=2)
+        b = cv2.GaussianBlur(cv2.dilate(wide, np.ones((3, 3), np.uint8)).astype(np.float32), (0, 0), 1.5)[..., None]
+        filled = filled * (1 - b) + neutral * b
+        a = a[..., None]
+    mixed = (bg3.astype(np.float32) * (1 - a) + filled * a).astype(np.uint8)
+    areas = cv2.resize(holes, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+    return plain, (cv2.split(mixed) if mixed.ndim == 3 else [mixed]), areas
+
+
+def _divided(img: np.ndarray, levels: list) -> np.ndarray:
     out = []
-    for ch in chans:
-        bg = _background(ch).astype(np.float32)
-        n = np.clip(ch.astype(np.float32) / np.maximum(bg, 1) * 255.0, 0, 255)
-        out.append(n.astype(np.uint8))
+    for ch, bg in zip(cv2.split(img) if img.ndim == 3 else [img], levels):
+        bg = cv2.resize(bg, (ch.shape[1], ch.shape[0]), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+        out.append(np.clip(ch.astype(np.float32) / np.maximum(bg, 1) * 255.0, 0, 255).astype(np.uint8))
     return cv2.merge(out) if len(out) > 1 else out[0]
+
+
+def whiten(img: np.ndarray, fill: bool = True) -> np.ndarray:
+    """The page divided by its paper (per channel), so the paper turns white: uneven light, shadows and the paper's
+    tint evened out. fill: areas that are not paper and too wide for `_background` (see `_wide_areas`) get the
+    paper level filled in from the paper around them, so they keep their colour and tone (what is shown). Without
+    (what is read): they turn white, which leaves the text alone in the picture, and OCR read a little more that way
+    (photos and coloured patterns in it gave it more to misread: 1263 confident words on 70 real pages, 1240 with)."""
+    plain, filled, _ = _paper_levels(img) if fill else (_plain_levels(img), None, None)
+    return _divided(img, filled or plain)
+
+
+def _plain_levels(img: np.ndarray) -> list:
+    small, _ = downscale(img, WHITEN_SIDE)
+    return [_background(ch) for ch in (cv2.split(small) if small.ndim == 3 else [small])]
 
 
 def choose_cleanup_mode(whitened: np.ndarray) -> tuple[str, dict]:
@@ -1080,18 +1153,38 @@ def choose_cleanup_mode(whitened: np.ndarray) -> tuple[str, dict]:
     return ("color" if colored > 0.006 else "gray"), {"colored": round(colored, 4)}
 
 
-def cleanup(img: np.ndarray, mode: str, strength: float) -> np.ndarray:
-    w = whiten(img)
+def _finish(img: np.ndarray, w: np.ndarray, mode: str, strength: float, areas: np.ndarray | None) -> np.ndarray:
+    """A whitened page (`w`, from `img`) in its colour mode: color as it is, gray with a gentle contrast stretch,
+    bw thresholded (Otsu). The levels are those of the page itself, without the areas whiten kept (a photo, a dark
+    box): they would make the stretch weaker and the faint print paler."""
     if strength < 1.0:
         w = cv2.addWeighted(img, 1 - strength, w, strength, 0)
     if mode == "color":
         return w
     g = gray(w)
-    # gentle contrast stretch
-    lo, hi = np.percentile(g, 1), np.percentile(g, 99.5)
+    page = g[~areas] if areas is not None and (~areas).mean() > 0.3 else g.ravel()
+    lo, hi = np.percentile(page, 1), np.percentile(page, 99.5)
     if hi - lo > 30:
         g = np.clip((g.astype(np.float32) - lo) * 255.0 / (hi - lo), 0, 255).astype(np.uint8)
+        page = np.clip((page.astype(np.float32) - lo) * 255.0 / (hi - lo), 0, 255).astype(np.uint8)
     if mode == "gray":
         return g
-    _, bw = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    return bw
+    t, _ = cv2.threshold(page.reshape(-1, 1), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    return np.where(g > t, 255, 0).astype(np.uint8)
+
+
+def cleanup(img: np.ndarray, mode: str, strength: float) -> np.ndarray:
+    """The page as shown, in its colour mode (see cleanup_pair)."""
+    return cleanup_pair(img, mode, strength)[0]
+
+
+def cleanup_pair(img: np.ndarray, mode: str, strength: float) -> tuple[np.ndarray, np.ndarray]:
+    """The page as shown (whitened with wide areas kept, see whiten) and as read by OCR (whitened without), from one
+    estimate of the paper. The same image twice when the page has no such areas, and in black and white: there a
+    photo kept dark became a black silhouette, and whitened its outline at least shows."""
+    if mode == "bw":
+        read = _finish(img, _divided(img, _plain_levels(img)), mode, strength, None)
+        return read, read
+    plain, filled, areas = _paper_levels(img)
+    read = _finish(img, _divided(img, plain), mode, strength, None)
+    return (_finish(img, _divided(img, filled), mode, strength, areas) if filled else read), read
