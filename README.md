@@ -22,6 +22,17 @@ Restart `./dev.sh` only after changing `requirements.txt`, `package.json` or a D
 * The port must be open in the cloud firewall (Oracle Cloud: VCN → Security List → ingress TCP 5173).
 * Wipe dev data: `docker compose -p soroka-dev down -v`.
 
+### UI only, against the stack on this computer (no login)
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --no-deps api-dev   # once
+cd frontend && npm run dev                                                                 # http://localhost:5173
+```
+
+`api-dev` is a second API on the same database and files that signs everyone in as the admin. It is published on
+`127.0.0.1:8001` only, and Vite passes requests to it only from this computer. The stack itself
+(`https://localhost:8443`) still asks for the login. To use the login in Vite too: `API_PROXY=https://localhost:8443`.
+
 ## Version
 
 The UI shows `vMAJOR.MINOR.PATCH` next to the logo (`frontend/src/version.ts`). **Every commit bumps it** and

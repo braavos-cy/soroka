@@ -45,7 +45,9 @@ def dev_no_password() -> bool:
     return cfg.soroka_dev_no_password
 
 
-_DEV_SESSION_ID = sha256("soroka-dev-no-password")
+# not a sha256: no cookie leads to it. An API that asks for the login can share this database (docker-compose.local.yml),
+# and there a cookie with a value known from this file would have been the admin's session
+_DEV_SESSION_ID = "dev-no-password"
 
 
 def _dev_session(db: DB) -> m.Session | None:

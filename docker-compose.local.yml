@@ -1,0 +1,17 @@
+# The API without login, for `npm run dev` (Vite, http://localhost:5173) on the computer the stack runs on:
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --no-deps api-dev
+# Same database and files as the running stack, whose own address (SITE_ADDRESS) still asks for the login.
+# Every request here is the admin: published on 127.0.0.1 only, never change that. Never used in production
+# (deploy/update.sh does not read this file).
+services:
+  api-dev:
+    extends: { file: docker-compose.yml, service: api }
+    environment:
+      SOROKA_DEV_NO_PASSWORD: "true"
+      COOKIE_SECURE: "false"  # the backend refuses the line above otherwise; Vite is plain http
+    ports: ["127.0.0.1:8001:8000"]
+    networks: !override [default]  # not the connector's: it reads what strangers send
+    volumes:
+      - ./backend/soroka:/app/soroka:ro
+    # no migrations or bootstrap: the stack's own api does them
+    command: ["uvicorn", "soroka.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--reload-dir", "soroka"]
