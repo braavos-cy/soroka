@@ -116,6 +116,32 @@ const Handle = memo(function Handle({ i, x, y, r, scale, onDown, onDoubleClick, 
  *  point selected the picture, which turned it blue). */
 const NO_SELECT: React.CSSProperties = { touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none' }
 
+/** The tallest the editor's picture may be so that all of the editor (hint, picture, buttons) fits in the page area
+ *  without scrolling: the page view's own limit left no room for the hint and the buttons, so a tall page had to be
+ *  scrolled. Kept current as the window and the area change size. Phones: none (the page scrolls there anyway). */
+function useFitHeight(root: React.RefObject<HTMLElement>, img: React.RefObject<HTMLElement>): number | undefined {
+  const [maxH, setMaxH] = useState<number | undefined>(undefined)
+  useLayoutEffect(() => {
+    const el = root.current, area = el?.closest('.stage-area') as HTMLElement | null
+    if (!el || !area || matchMedia('(max-width: 640px)').matches) return
+    const measure = () => {
+      const im = img.current
+      if (!im) return
+      const cs = getComputedStyle(area)
+      const room = area.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)
+      const rest = el.offsetHeight - im.offsetHeight // everything in the editor but the picture
+      const h = Math.max(200, Math.floor(room - rest - 2))
+      setMaxH((old) => (old === h ? old : h))
+    }
+    const ro = new ResizeObserver(measure)
+    ro.observe(area)
+    ro.observe(el)
+    measure()
+    return () => ro.disconnect()
+  }, [root, img])
+  return maxH
+}
+
 // ---------------------------------------------------------------- selecting points
 type Box = [number, number, number, number] // x0, y0, x1, y1 in image pixels
 
@@ -408,13 +434,15 @@ export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v
   const suggestions = useMemo(() => mode === 'quad' && opts.map((o, i) => (
     <polygon key={o.key} points={o.quad.map((p: Pt) => p.join(',')).join(' ')} fill="none" stroke={CROP_COLORS[i % CROP_COLORS.length]} strokeWidth={2 / scale} strokeDasharray={`${8 / scale} ${6 / scale}`} opacity={0.8} />
   )), [mode, opts, scale])
+  const rootRef = useRef<HTMLDivElement>(null), imgRef = useRef<HTMLImageElement>(null)
+  const maxH = useFitHeight(rootRef, imgRef)
   const autoPoly = page.stages_detail?.crop?.auto
   const hasAutoPoly = Array.isArray(autoPoly) && autoPoly.length > 4
   return (
-    <div className="col" style={{ alignItems: 'center' }}>
+    <div ref={rootRef} className="col" style={{ alignItems: 'center' }}>
       {mode === 'mask' && <div className="row"><span className="small muted">{t('outline_hint')}</span></div>}
       <div className="imgwrap" style={NO_SELECT}>
-        <img src={page.original_url} alt="" draggable={false} />
+        <img ref={imgRef} src={page.original_url} alt="" draggable={false} style={maxH ? { maxHeight: maxH } : undefined} />
         <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" {...d.svgProps}
           onPointerMove={(e) => { d.svgProps.onPointerMove(e); sl.move(e) }}
           onPointerUp={() => { d.svgProps.onPointerUp(); sl.end() }} onPointerLeave={() => { d.svgProps.onPointerLeave(); sl.end() }}>
