@@ -216,6 +216,8 @@ export default function DocumentView() {
     if (k === 'purge') purge()
   }
   const multi = doc.pages.length > 1
+  // the open page's file name (downloads, Alt+drag out of the viewer): the document's, with the page on longer ones
+  const pageFileName = multi ? `${doc.file_name} (${t('page').toLowerCase()} ${pageIdx + 1})` : doc.file_name
   // a plain-text file shows its text in the main view: no separate Text tab (a link to it opens Info)
   const plainText = page?.kind === 'text'
   const shownTab = (plainText && tab === 'text') || (locked && tab === 'pipeline') ? 'info' : tab
@@ -253,8 +255,7 @@ export default function DocumentView() {
               ...(page?.has_page_pdf ? [{ key: 'page:pdf', label: t('this_page_pdf') + (multi ? ` (${pageIdx + 1})` : '') }] : [])]}
             onSelect={(k) => {
               if (k.startsWith('page:')) {
-                const name = multi ? `${doc.title} - ${t('page').toLowerCase()} ${pageIdx + 1}` : doc.title
-                return window.open(`/api/pages/${page.id}/download?kind=${k.slice(5)}&name=${encodeURIComponent(name)}`, '_blank')
+                return window.open(`/api/pages/${page.id}/download?kind=${k.slice(5)}&name=${encodeURIComponent(pageFileName)}`, '_blank')
               }
               window.open(`/api/documents/${doc.id}/download?kind=${k}`, '_blank')
             }} />
@@ -282,7 +283,7 @@ export default function DocumentView() {
           </div>
         </div>}
         <div className="stage-area">
-          {page ? <PageCanvas page={page} q={q} at={at} mode={mode} original={doc?.status === 'rejected' || (page.status === 'ready' && !page.has_image)} preview={preview} onShown={onShown} edit={(stage: string, v: any, reset?: boolean) => { const done = edit(stage, v, reset); setMode('result'); return done }} onCancelEdit={() => setMode('result')} />
+          {page ? <PageCanvas page={page} fileName={pageFileName} q={q} at={at} mode={mode} original={doc?.status === 'rejected' || (page.status === 'ready' && !page.has_image)} preview={preview} onShown={onShown} edit={(stage: string, v: any, reset?: boolean) => { const done = edit(stage, v, reset); setMode('result'); return done }} onCancelEdit={() => setMode('result')} />
             : <div className="muted stage-msg">{doc.pages.length ? t('loading') : <>{doc.status !== 'error' && <Loader2 size={16} className="spin" />} {doc.status_detail ? procText(t, doc.status_detail) : t('not_ready')}</>}</div>}
         </div>
         <div className="side">
@@ -520,7 +521,7 @@ function useAltHeld(): boolean {
   return on
 }
 
-function PageCanvas({ page, q, at, mode, preview, onShown, edit, onCancelEdit, original }: { page: any; q: string; at?: { text: string; off: number }; mode: string; preview: Preview | null; onShown: (angle: number) => void; edit: (stage: string, v: any, reset?: boolean) => Promise<boolean>; onCancelEdit: () => void; original?: boolean }) {
+function PageCanvas({ page, fileName, q, at, mode, preview, onShown, edit, onCancelEdit, original }: { page: any; fileName: string; q: string; at?: { text: string; off: number }; mode: string; preview: Preview | null; onShown: (angle: number) => void; edit: (stage: string, v: any, reset?: boolean) => Promise<boolean>; onCancelEdit: () => void; original?: boolean }) {
   const { t } = useT()
   const [structure, setStructure] = useState<any>(null)
   const [holding, setComparing] = useState(false)
@@ -536,7 +537,8 @@ function PageCanvas({ page, q, at, mode, preview, onShown, edit, onCancelEdit, o
   const imgRef = useCallback((el: HTMLImageElement | null) => { shownImg.current = el; zoom.img(el) }, [zoom.img])
   // the image on screen: a newly processed one replaces it only once it is loaded, together with the end of the
   // preview (ended before, the old image turned back for a moment)
-  const pageImg: string | null = page.has_image ? page.render_url : null
+  // with the file name: what the browser names the file when the page is dragged out (Alt+drag), else "render-….jpg"
+  const pageImg: string | null = page.has_image ? `${page.render_url}&name=${encodeURIComponent(fileName)}` : null
   const [shownUrl, setShownUrl] = useState(pageImg)
   // a crop just applied: the page cropped here at once (an approximation, see cropPreview), shown until the page has
   // been processed again, as a turn is. cropWait: still waiting for that (a preview drawn after it is thrown away)

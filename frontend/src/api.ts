@@ -102,7 +102,10 @@ export type Folder = { id: number; parent_id: number | null; name: string; count
 export type Tag = { id: number; name: string; color: string; count: number }
 export type User = { id: number; email: string; name: string; role: string; totp_enabled: boolean; ui_lang: string; must_change_password: boolean; is_active: boolean; last_login_at?: string; created_at?: string }
 export type DocSummary = {
-  id: number; title: string; folder_id: number; status: string; tier: string | null; needs_review: boolean
+  id: number; title: string
+  /** the title without the file extension it ends in ("Papa, Moldova, VUT.pdf" -> "Papa, Moldova, VUT"): the name
+   *  of its downloads, which add their own */
+  file_name: string; folder_id: number; status: string; tier: string | null; needs_review: boolean
   page_count: number; received_at: string; updated_at: string; source: string; file_type: string
   language: string; tags: number[]; trashed_at: string | null; first_page_id: number | null; thumb_v: string | null; snippet: string | null; has_pdf: boolean; hits?: { where: 'title' | 'context' | 'text'; text: string; page?: number | null; field?: string }[]
   sender: string; chat: string

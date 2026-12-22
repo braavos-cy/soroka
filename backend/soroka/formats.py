@@ -87,6 +87,17 @@ _MIME_EXT = {
 }
 
 
+_KNOWN_EXTS = {e for exts in _MIME_EXT.values() for e in exts}
+
+
+def title_stem(title: str) -> str:
+    """A document's title without the file extension it usually ends in (titles are taken from the file's name):
+    the name its downloads are given, with their own extension. "Papa, Moldova, VUT.pdf" was downloaded as
+    "Papa, Moldova, VUT.pdf.pdf". Only known file types are taken off ("Report v1.2" stays as it is)."""
+    stem, ext = os.path.splitext(title or "")
+    return stem if ext.lower() in _KNOWN_EXTS and stem.strip(" .") else (title or "")
+
+
 def download_name(filename: str, mime: str) -> str:
     """The name a stored original is handed out under: no folder parts ("../../x" came in as a name), and an
     extension that matches the content it was stored as. The sender's name was used as it was, so a photo sent as

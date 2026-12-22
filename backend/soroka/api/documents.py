@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session as DB, defer
 from .. import appsettings
 from .. import models as m
 from ..db import SessionLocal, contains_pattern, get_db, now
-from ..formats import download_name
+from ..formats import download_name, title_stem
 from ..deps import Principal, admin_reauth, audit, client_ip, ui_user
 from ..jobs import enqueue_document, enqueue_finalize, enqueue_page, enqueue_reindex
 from ..pdfout import has_pdf, write_pdf
@@ -114,7 +114,7 @@ def thumb_version(pg: m.Page | None) -> str | None:
 def doc_summary(d: m.Document, first_page: int | None = None, thumb_v: str | None = None, pdf: bool = False,
                 snippet: str | None = None) -> dict:
     ev = d.ingest_event
-    return {"id": d.id, "title": d.title, "folder_id": d.folder_id, "status": d.status, "tier": d.tier,
+    return {"id": d.id, "title": d.title, "file_name": title_stem(d.title), "folder_id": d.folder_id, "status": d.status, "tier": d.tier,
             "needs_review": d.needs_review, "page_count": d.page_count, "received_at": d.received_at,
             "updated_at": d.updated_at, "source": d.source_platform, "file_type": d.file_type,
             "language": d.language, "tags": [t.id for t in d.tags], "trashed_at": d.trashed_at,
@@ -798,7 +798,7 @@ def _original_name(fo: m.FileOriginal) -> str:
 def download(doc_id: int, kind: str = "pdf", inline: bool = False, p: Principal = Depends(ui_user),
              db: DB = Depends(get_db)):
     d = _get_doc(db, doc_id)
-    name = _safe_name(d.title)
+    name = _safe_name(title_stem(d.title))
     if kind == "pdf":
         return _pdf_response(_current_pages(db, d), name + ".pdf", inline)
     if kind == "text":
@@ -823,7 +823,7 @@ def _zip_download_entries(db: DB, body: ZipIn) -> list[tuple[str, "ZipSource"]]:
     entries: list[tuple[str, ZipSource]] = []
 
     def add(d: m.Document, prefix: str = "") -> None:
-        name = f"{prefix}{d.id}_{_safe_name(d.title)}"
+        name = f"{prefix}{d.id}_{_safe_name(title_stem(d.title))}"
         if body.kind == "pdf":  # put together while the zip is sent, one at a time
             entries.append((name + ".pdf", lambda sdb, i=d.id: write_pdf(_current_pages(sdb, sdb.get(m.Document, i)))))
         elif body.kind == "text":
@@ -1041,7 +1041,11 @@ def _drawn_original(pg: m.Page) -> Response:
 
 
 @router.get("/pages/{page_id}/image")
-def page_image(page_id: int, variant: str = "render", p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
+def page_image(page_id: int, variant: str = "render", name: str = "", p: Principal = Depends(ui_user),
+               db: DB = Depends(get_db)):
+    """A page's image. `name`: the file name it is given (without extension), which is also the name a browser
+    gives the file when the page is dragged out of the viewer (Alt+drag into a chat, a mail, the desktop); else
+    its stored name ("render-88cd690b.jpg")."""
     pg = _get_page(db, page_id)
     if variant == "original" and pg.kind == "image" and not pg.original_key:
         return _drawn_original(pg)
@@ -1053,7 +1057,8 @@ def page_image(page_id: int, variant: str = "render", p: Principal = Depends(ui_
     if not key:
         raise HTTPException(404, "not_ready")
     mime = "image/png" if key.endswith(".png") else "image/jpeg"
-    resp = _file_response(key, os.path.basename(key), mime, inline=True)
+    filename = _safe_name(name) + os.path.splitext(key)[1] if name.strip() else os.path.basename(key)
+    resp = _file_response(key, filename, mime, inline=True)
     resp.headers["Cache-Control"] = "private, max-age=86400"
     return resp
 

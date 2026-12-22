@@ -45,3 +45,11 @@ def test_storage_refuses_paths_outside_root():
     import pytest
     with pytest.raises(ValueError):
         storage().path("../etc/passwd")
+
+
+def test_title_stem_takes_off_a_known_file_extension_only():
+    from soroka.formats import title_stem
+    assert title_stem("Papa, Moldova, VUT.pdf") == "Papa, Moldova, VUT"  # was downloaded as "….pdf.pdf"
+    assert title_stem("scan.JPEG") == "scan" and title_stem("Contract.docx") == "Contract"
+    assert title_stem("Report v1.2") == "Report v1.2"  # not a file type
+    assert title_stem("Invoice") == "Invoice" and title_stem(".pdf") == ".pdf" and title_stem("") == ""

@@ -273,7 +273,7 @@ function dragOutFile(docs: DocSummary[]): string | null {
   const origin = window.location.origin
   if (withPdf.length === 1) {
     const d = withPdf[0]
-    const name = (d.title.replace(/\.[a-z0-9]{1,5}$/i, '').replace(/[:\\/\u0000-\u001f]+/g, ' ').trim() || `document-${d.id}`) + '.pdf'
+    const name = (d.file_name.replace(/[:\\/\u0000-\u001f]+/g, ' ').trim() || `document-${d.id}`) + '.pdf'
     return `application/pdf:${name}:${origin}/api/documents/${d.id}/download?kind=pdf`
   }
   return `application/zip:Soroka (${withPdf.length}).zip:${origin}/api/documents/download-zip?kind=pdf&ids=${withPdf.map((d) => d.id).join(',')}`
