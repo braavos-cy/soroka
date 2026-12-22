@@ -30,6 +30,10 @@ const CAT_COLOR: Record<string, string> = { high: 'var(--ok)', medium: 'var(--wa
 const catColor = (k: string) => CAT_COLOR[k] || 'var(--accent)'
 const catLabel = (t: (k: string) => string, k: string) => (['high', 'medium', 'low'].includes(k) ? t('tier_' + k) : k === 'none' ? '—' : k === 'rejected' ? t('status_rejected') : t(k))
 
+/** An edit shown on the page image before the page is processed again. rotate: how far the image on screen is turned;
+ *  angle: the page's orientation once that is done (what the server was asked for). */
+type Preview = { rotate?: number; angle?: number; deskew?: number }
+
 export default function DocumentView() {
   const { id } = useParams()
   const { t } = useT()
@@ -58,7 +62,7 @@ export default function DocumentView() {
   const atText = params.get('at') || '', atOff = Number(params.get('ao') || 0)
   const at = useMemo(() => (atText ? { text: atText, off: atOff } : undefined), [atText, atOff])
   const [mode, setMode] = useState<'result' | 'crop' | 'mesh'>('result')
-  const [preview, setPreview] = useState<{ rotate?: number; deskew?: number } | null>(null)
+  const [preview, setPreview] = useState<Preview | null>(null)
   const [thFilter, setThFilter] = useState<string | null>(null)
   // filtering by status and the open page left that status (accepted, or re-processed into another one):
   // move on to the first page that still has it. Not while the page is being processed - its status is temporary.
@@ -127,7 +131,11 @@ export default function DocumentView() {
     const i = setInterval(() => { if (!document.hidden) { loadPage(); loadDoc() } }, 2500)  // not in a background tab
     return () => clearInterval(i)
   }, [busy, loadPage, loadDoc])
-  useEffect(() => { if (page && !busy) setPreview(null) }, [page?.updated_at])
+  // the processed image is on screen, turned by `angle`: the preview is over, unless the page was turned further since
+  const onShown = useCallback((angle: number) => setPreview((p) => {
+    if (p?.angle == null || p.angle === angle) return null
+    return { angle: p.angle, rotate: ((p.angle - angle + 540) % 360) - 180 }
+  }), [])
   // something changed elsewhere (another tab/user, background processing)
   useEffect(() => {
     const h = () => { loadDoc(); loadPage() }
@@ -154,7 +162,7 @@ export default function DocumentView() {
       const r = await api(`/api/pages/${page.id}/edit`, { body: { stage, value, reset } })
       if (r.warnings?.length) toast(t('warnings') + ': ' + r.warnings.join(', '))
       setMode('result'); loadPage(); loadDoc()
-    } catch (e: any) { toast(e.detail) }
+    } catch (e: any) { setPreview(null); toast(e.detail) }
   }
   const post = async (url: string, body?: any) => { try { await api(url, { method: 'POST', body }); loadPage(); loadDoc(); reloadStore() } catch (e: any) { toast(e.detail) } }
 
@@ -272,14 +280,14 @@ export default function DocumentView() {
           </div>
         </div>}
         <div className="stage-area">
-          {page ? <PageCanvas page={page} q={q} at={at} mode={mode} original={doc?.status === 'rejected' || (page.status === 'ready' && !page.has_image)} preview={preview} edit={(stage: string, v: any, reset?: boolean) => { edit(stage, v, reset); setMode('result') }} onCancelEdit={() => setMode('result')} />
+          {page ? <PageCanvas page={page} q={q} at={at} mode={mode} original={doc?.status === 'rejected' || (page.status === 'ready' && !page.has_image)} preview={preview} onShown={onShown} edit={(stage: string, v: any, reset?: boolean) => { edit(stage, v, reset); setMode('result') }} onCancelEdit={() => setMode('result')} />
             : <div className="muted stage-msg">{doc.pages.length ? t('loading') : <>{doc.status !== 'error' && <Loader2 size={16} className="spin" />} {doc.status_detail ? procText(t, doc.status_detail) : t('not_ready')}</>}</div>}
         </div>
         <div className="side">
           <div className="tabs">
             {tabs.map((k) => <button key={k} className={shownTab === k ? 'active' : ''} onClick={() => setTab(k)}>{t(k)}</button>)}
           </div>
-          {shownTab === 'pipeline' && page && !locked && <PipelinePanel page={page} edit={edit} post={post} setMode={setMode} mode={mode} setPreview={setPreview} />}
+          {shownTab === 'pipeline' && page && !locked && <PipelinePanel page={page} edit={edit} post={post} setMode={setMode} mode={mode} preview={preview} setPreview={setPreview} />}
           {shownTab === 'info' && <InfoPanel doc={doc} q={q} focus={focus} page={page} pageNo={(doc.pages?.length || 0) > 1 ? pageIdx + 1 : null} />}
           {shownTab === 'text' && page &&<div className="page-pad"><div className="pre">{page.text ? <Marked text={page.text} q={q} scroll at={at} /> : t('no_text')}</div></div>}
         </div>
@@ -510,7 +518,7 @@ function useAltHeld(): boolean {
   return on
 }
 
-function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }: { page: any; q: string; at?: { text: string; off: number }; mode: string; preview: any; edit: (stage: string, v: any, reset?: boolean) => void; onCancelEdit: () => void; original?: boolean }) {
+function PageCanvas({ page, q, at, mode, preview, onShown, edit, onCancelEdit, original }: { page: any; q: string; at?: { text: string; off: number }; mode: string; preview: Preview | null; onShown: (angle: number) => void; edit: (stage: string, v: any, reset?: boolean) => void; onCancelEdit: () => void; original?: boolean }) {
   const { t } = useT()
   const [structure, setStructure] = useState<any>(null)
   const [holding, setComparing] = useState(false)
@@ -524,6 +532,22 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
   const zoom = usePageZoom(page.id)
   const shownImg = useRef<HTMLImageElement | null>(null)
   const imgRef = useCallback((el: HTMLImageElement | null) => { shownImg.current = el; zoom.img(el) }, [zoom.img])
+  // the image on screen: a newly processed one replaces it only once it is loaded, together with the end of the
+  // preview (ended before, the old image turned back for a moment)
+  const pageImg: string | null = page.has_image ? page.render_url : null
+  const [shownUrl, setShownUrl] = useState(pageImg)
+  const src = shownUrl ?? pageImg
+  useEffect(() => {
+    if (['queued', 'processing'].includes(page.status)) return
+    const show = () => { setShownUrl(pageImg); onShown(page.recipe?.orientation?.angle || 0) }
+    if (!pageImg || !shownUrl || pageImg === shownUrl) return show()
+    let off = false
+    const next = new Image()
+    next.src = pageImg
+    const done = () => { if (!off) show() }
+    next.decode().then(done, done)
+    return () => { off = true }
+  }, [page.id, page.status, page.updated_at, pageImg])
   useEffect(() => {
     setStructure(null)
     // the OCR words: for the selectable text layer, and with a search for marking the matches
@@ -546,25 +570,39 @@ function PageCanvas({ page, q, at, mode, preview, edit, onCancelEdit, original }
   )
   if (!page.has_image && page.status !== 'ready') return <div className="muted stage-msg">
     {page.status === 'queued' ? <><Clock size={16} /> {t('page_queued')}</> : <><Loader2 size={16} className="spin" /> {t('not_ready')}</>}</div>
-  // a quarter turn previewed: shrunk so the turned page still fits where the upright one was
-  const quarter = Math.abs(preview?.rotate || 0) % 180 === 90
-  const im = shownImg.current, fit = quarter && im?.offsetWidth && im.offsetHeight ? Math.min(im.offsetWidth / im.offsetHeight, im.offsetHeight / im.offsetWidth) : 1
-  const tf = preview && !comparing ? `rotate(${(preview.rotate || 0) - (preview.deskew || 0)}deg)${fit !== 1 ? ` scale(${fit})` : ''}` : undefined
+  // a quarter turn previewed: the page takes the place and the size its processed image will have (.pagewrap), and
+  // the image on screen is turned and scaled into it, so nothing moves when the new one replaces it
+  const im = shownImg.current
+  let tf = preview && !comparing ? `rotate(${(preview.rotate || 0) - (preview.deskew || 0)}deg)` : undefined
+  let place: React.CSSProperties = {}, turned: React.CSSProperties = {}
+  if (tf && Math.abs(preview?.rotate || 0) % 180 === 90 && im?.naturalWidth && im.offsetWidth) {
+    const w = im.offsetWidth, h = im.offsetHeight
+    const room = im.closest('.canvas-col')?.clientWidth || Infinity, tall = parseFloat(getComputedStyle(im).maxHeight) || Infinity
+    const s = zoom.scale ?? Math.min(1, room / im.naturalHeight, tall / im.naturalWidth)
+    const W = im.naturalHeight * s, H = im.naturalWidth * s
+    place = { width: W, height: H, maxWidth: 'none' }
+    turned = { width: w, maxWidth: 'none', left: (W - w) / 2, marginBottom: H - h } // the margin: no more to scroll (zoomed) than there will be
+    tf = `translateY(${(H - h) / 2}px) ${tf} scale(${W / h})`
+  }
   // hold "Original" to see the unmodified page in place of the result
   const hold = (on: boolean) => (e: React.PointerEvent) => { e.preventDefault(); setComparing(on) }
   return (
     <div className="canvas-col">
     <div ref={zoom.box} className={'zoom-box' + (zoom.scale ? ' zoomed' : '')} onDoubleClick={zoom.onDoubleClick}>
-    <div className={'imgwrap' + (altHeld ? ' alt-drag' : '')} style={{ transform: tf, transition: 'transform .15s' }}>
+    <div className="pagewrap" style={place}>
+    {/* a new element for a new image: its turn (or none) is there at once, not animated from the old image's */}
+    <div key={src} className={'imgwrap' + (altHeld ? ' alt-drag' : '')} style={{ ...turned, transform: tf, transition: 'transform .15s' }}>
       {/* once fetched, both images stay loaded, so switching back and forth is instant */}
-      <img ref={imgRef} key={'r' + page.id} src={page.render_url} alt="" onLoad={zoom.measure} style={{ ...zoom.imgStyle, ...(comparing ? { display: 'none' } : {}) }} />
+      <img ref={imgRef} key={'r' + page.id} src={src ?? undefined} decoding="sync" alt="" onLoad={zoom.measure} style={{ ...zoom.imgStyle, ...(comparing ? { display: 'none' } : {}) }} />
       {page.original_url && (wantOriginal || comparing) && <img key={'o' + page.id} src={page.original_url} alt="" style={{ ...zoom.imgStyle, ...(comparing ? {} : { display: 'none' }) }} />}
-      {!comparing && structure && hits.length > 0 && (
+      {!comparing && src === pageImg && structure && hits.length > 0 && (
         <svg viewBox={`0 0 ${structure.width} ${structure.height}`} preserveAspectRatio="none">
           {hits.map((w: any, i: number) => <rect key={i} className="hl" x={w.box[0] - 2} y={w.box[1] - 2} width={w.box[2] + 4} height={w.box[3] + 4} rx={3} />)}
         </svg>
       )}
-      {!comparing && structure?.words?.length > 0 && structure.width > 0 && <TextLayer structure={structure} />}
+      {!comparing && src === pageImg && structure?.words?.length > 0 && structure.width > 0 && <TextLayer structure={structure} />}
+    </div>
+      {/* outside the turned part: stays upright in the corner */}
       {page.status === 'processing' && <div className="canvas-busy"><Loader2 size={14} className="spin" /> {t('processing')}</div>}
       {page.status === 'queued' && <div className="canvas-busy"><Clock size={14} /> {t('page_queued')}</div>}
       {['stopped', 'excluded'].includes(page.status) && <div className="canvas-busy">{t(page.status)}</div>}
@@ -694,7 +732,7 @@ function usePageZoom(pageId: number) {
 }
 
 // ---------------------------------------------------------------- pipeline panel
-function PipelinePanel({ page, edit, post, setMode, mode, setPreview }: any) {
+function PipelinePanel({ page, edit, post, setMode, mode, preview, setPreview }: any) {
   const { t } = useT()
   const [open, setOpen] = useState<string | null>(null)
   const st = page.stages_detail || {}
@@ -751,7 +789,7 @@ function PipelinePanel({ page, edit, post, setMode, mode, setPreview }: any) {
               <div className="stage-b">
                 <Why lines={[...stageWhy(t, s, d), ...(cons ? stageWhy(t, 'consistency', cons) : [])]} />
                 <Why skip lines={skipWhy(t, s, d, !!manual, st.crop?.info?.page_mask?.reason === 'scan')} />
-                {isImage && <StageEditor stage={s} page={page} rec={rec} edit={edit} setMode={setMode} mode={mode} setPreview={setPreview} />}
+                {isImage && <StageEditor stage={s} page={page} rec={rec} edit={edit} setMode={setMode} mode={mode} preview={preview} setPreview={setPreview} />}
                 {cons && <div className="row small"><span className="muted">{t('stage_consistency')}</span><StageBadge tier={cons.tier} /></div>}
                 <TechDetails method={d.method} info={d.info} more={cons ? [{ method: cons.method, info: cons.info }] : []} />
                 {manual && <button className="link" style={{ alignSelf: 'flex-start' }} onClick={() => edit(s, null, true)}>{t('reset_auto')}</button>}
@@ -826,7 +864,7 @@ function Signals({ info }: { info: any }) {
   )
 }
 
-function StageEditor({ stage, page, rec, edit, setMode, mode, setPreview }: any) {
+function StageEditor({ stage, page, rec, edit, setMode, mode, preview, setPreview }: any) {
   const { t } = useT()
   const [deskew, setDeskew] = useState<number>(rec.deskew.angle)
   const [cl, setCl] = useState({ mode: rec.cleanup.mode || 'gray', strength: rec.cleanup.strength ?? 1 })
@@ -834,11 +872,13 @@ function StageEditor({ stage, page, rec, edit, setMode, mode, setPreview }: any)
   useEffect(() => {
     setDeskew(rec.deskew.angle); setCl({ mode: rec.cleanup.mode || 'gray', strength: rec.cleanup.strength ?? 1 }); setOcrLangs(rec.ocr.langs || 'rus+eng')
   }, [page.recipe_version])
-  const angle = rec.orientation.angle || 0
+  // the angle asked for last: a second press may come before the page read again tells the first one's
+  const angle = (preview as Preview | null)?.angle ?? (rec.orientation.angle || 0)
   // the page shown turns at once (a preview); the page is processed again meanwhile and its new image replaces it
   const rotate = (by: number) => {
-    setPreview((p: any) => ({ ...p, rotate: (p?.rotate || 0) + by }))
-    edit('orientation', { angle: (angle + by + 360) % 360 })
+    const to = (angle + by + 360) % 360
+    setPreview((p: Preview | null) => ({ ...p, rotate: (p?.rotate || 0) + by, angle: to }))
+    edit('orientation', { angle: to })
   }
   switch (stage) {
     case 'acceptance':
@@ -899,9 +939,9 @@ function StageEditor({ stage, page, rec, edit, setMode, mode, setPreview }: any)
       return (
         <div className="col">
           <div className="row"><input type="range" min={-10} max={10} step={0.1} value={deskew} style={{ flex: 1 }}
-            onChange={(e) => { const v = Number(e.target.value); setDeskew(v); setPreview({ deskew: v - rec.deskew.angle }) }} />
+            onChange={(e) => { const v = Number(e.target.value); setDeskew(v); setPreview((p: Preview | null) => ({ ...p, deskew: v - rec.deskew.angle })) }} />
             <span className="small" style={{ width: 44 }}>{deskew.toFixed(1)}°</span></div>
-          <div className="row"><button onClick={() => { setDeskew(rec.deskew.angle); setPreview(null) }}>{t('cancel')}</button><button className="primary" onClick={() => edit('deskew', { angle: deskew })}>{t('apply')}</button></div>
+          <div className="row"><button onClick={() => { setDeskew(rec.deskew.angle); setPreview((p: Preview | null) => (p?.angle != null ? { ...p, deskew: 0 } : null)) }}>{t('cancel')}</button><button className="primary" onClick={() => edit('deskew', { angle: deskew })}>{t('apply')}</button></div>
         </div>
       )
     case 'cleanup':

@@ -161,10 +161,13 @@ mark { background: var(--mark); color: inherit; padding: 0 1px; border-radius: 2
 .viewer .thumbs .th-foot { flex-wrap: nowrap; overflow: hidden; white-space: nowrap; display: flex; justify-content: center; align-items: center; gap: 4px; margin-top: 3px; font-size: 12px; }
 .viewer .stage-area { overflow: auto; padding: 16px; position: relative; background: var(--panel2); display: flex; flex-direction: column; align-items: center; }
 .viewer .side { border-left: 1px solid var(--border); overflow: auto; background: var(--panel); }
+/* the page's place on screen; .imgwrap in it is what a previewed rotation turns */
+.pagewrap { position: relative; display: inline-block; max-width: 100%; }
+.pagewrap > .imgwrap { vertical-align: top; }
 .imgwrap { position: relative; display: inline-block; max-width: 100%; box-shadow: var(--shadow); background: #fff; }
 .imgwrap img { display: block; max-width: 100%; max-height: calc(100vh - 170px); }
 /* Alt held: the image under the text layer and the search marks takes the pointer, to be dragged out (useAltHeld) */
-.imgwrap.alt-drag .text-layer, .imgwrap.alt-drag svg, .imgwrap.alt-drag .canvas-busy { pointer-events: none; }
+.imgwrap.alt-drag .text-layer, .imgwrap.alt-drag svg { pointer-events: none; }
 .imgwrap.alt-drag img { cursor: grab; }
 .imgwrap svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; } /* handles on the border stick out by half */
 /* invisible OCR words over the page image: select by dragging, copy, drag the selection out */
@@ -551,8 +554,8 @@ button .count { min-width: 18px; padding: 0 5px; border-radius: 9px; background:
 /* thumbnails: placeholder while there is none, spinner while the page is being (re)processed */
 .thumb-ph { display: flex; flex-direction: column; align-items: center; gap: 6px; color: var(--muted); }
 .thumb-busy { position: absolute; right: 6px; bottom: 6px; display: flex; padding: 4px; border-radius: 50%; background: var(--panel); color: var(--accent); box-shadow: var(--shadow); }
-.imgwrap .canvas-busy svg { position: static; width: 14px; height: 14px; }
-.canvas-busy { position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 3px; background: var(--accent); color: #fff; font-size: 12px; }
+.canvas-busy svg { position: static; width: 14px; height: 14px; }
+.canvas-busy { pointer-events: none; position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 3px; background: var(--accent); color: #fff; font-size: 12px; }
 .stage-msg { display: inline-flex; align-items: center; gap: 8px; padding: 24px 8px; }
 .pipe-head { padding: 8px 12px; border-bottom: 1px solid var(--border); gap: 6px; flex-wrap: nowrap; }
 .pipe-head button { padding: 4px 8px; }
@@ -701,7 +704,7 @@ details.tech[open] > summary { margin-bottom: 4px; }
    the page, not the whole app */
 .zoom-box { max-width: 100%; display: flex; justify-content: center; touch-action: pan-x pan-y; }
 .zoom-box.zoomed { display: block; width: 100%; height: calc(100vh - 170px); overflow: auto; text-align: center; overscroll-behavior: contain; }
-.zoom-box.zoomed .imgwrap { max-width: none; text-align: left; }
+.zoom-box.zoomed .pagewrap, .zoom-box.zoomed .imgwrap { max-width: none; text-align: left; }
 .canvas-col .canvas-tools { margin-top: auto; align-self: flex-end; position: sticky; bottom: 0; z-index: 2; display: flex; gap: 6px; align-items: center; }
 .canvas-tools > * { box-shadow: var(--shadow); }
 .canvas-tools .compare-btn { margin-top: 0; position: static; }
