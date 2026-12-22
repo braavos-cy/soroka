@@ -459,10 +459,11 @@ export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v
 
 // ---------------------------------------------------------------- flattening mesh
 /** Draw the flattened preview: every mesh cell (2 triangles) of the source mapped onto its cell of the output. */
-function drawFlat(canvas: HTMLCanvasElement, img: HTMLImageElement, mesh: Pt[][]) {
+function drawFlat(canvas: HTMLCanvasElement, img: HTMLImageElement | HTMLCanvasElement, mesh: Pt[][]) {
   const ctx = canvas.getContext('2d')
-  if (!ctx || !img.naturalWidth) return
-  const W = canvas.width, H = canvas.height, sw = img.naturalWidth, sh = img.naturalHeight
+  const sw = img instanceof HTMLImageElement ? img.naturalWidth : img.width, sh = img instanceof HTMLImageElement ? img.naturalHeight : img.height
+  if (!ctx || !sw) return
+  const W = canvas.width, H = canvas.height
   const rows = mesh.length, cols = mesh[0].length
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H)
   const tri = (s: Pt[], dd: Pt[]) => {
@@ -490,6 +491,82 @@ function drawFlat(canvas: HTMLCanvasElement, img: HTMLImageElement, mesh: Pt[][]
     tri([S(r, c), S(r, c + 1), S(r + 1, c + 1)], [D(r, c), D(r, c + 1), D(r + 1, c + 1)])
     tri([S(r, c), S(r + 1, c + 1), S(r + 1, c)], [D(r, c), D(r + 1, c + 1), D(r + 1, c)])
   }
+}
+
+// ---------------------------------------------------------------- crop preview
+/** The page as a new crop will make it, drawn here from the original photo at once, to show until the page has been
+ *  processed again (that takes a while): the 4 corners straightened (as the server does: a perspective warp to the
+ *  longer of each pair of edges), or the outline's box with everything outside it black, then turned by the page's
+ *  orientation. Only an approximation of the result: flattening, deskew and cleanup come after the crop. Returns an
+ *  object URL (revoke it when done), or null if the photo can't be drawn. */
+export async function cropPreview(src: string, value: { quad?: Pt[]; polygon?: Pt[] }, angle: number): Promise<string | null> {
+  const img = new Image()
+  img.src = src
+  try { await img.decode() } catch { return null }
+  const W = img.naturalWidth, H = img.naturalHeight
+  const MAX = 1600 // enough for the screen; the processed page replaces it soon
+  let out: HTMLCanvasElement
+  if (value.polygon) {
+    const poly = value.polygon, p = Math.round(0.02 * Math.max(W, H))
+    const x0 = Math.max(0, Math.floor(Math.min(...poly.map((q) => q[0]))) - p), y0 = Math.max(0, Math.floor(Math.min(...poly.map((q) => q[1]))) - p)
+    const x1 = Math.min(W, Math.ceil(Math.max(...poly.map((q) => q[0]))) + p), y1 = Math.min(H, Math.ceil(Math.max(...poly.map((q) => q[1]))) + p)
+    const k = Math.min(1, MAX / Math.max(x1 - x0, y1 - y0))
+    out = document.createElement('canvas')
+    out.width = Math.max(1, Math.round((x1 - x0) * k)); out.height = Math.max(1, Math.round((y1 - y0) * k))
+    const ctx = out.getContext('2d')!
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, out.width, out.height)
+    ctx.beginPath()
+    poly.forEach(([x, y], i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, (x - x0) * k, (y - y0) * k))
+    ctx.closePath(); ctx.clip()
+    ctx.drawImage(img, x0, y0, x1 - x0, y1 - y0, 0, 0, out.width, out.height)
+  } else if (value.quad) {
+    // corners in order: top-left, top-right, bottom-right, bottom-left (as order_quad on the server)
+    const q = value.quad, s = q.map((p) => p[0] + p[1]), d = q.map((p) => p[1] - p[0])
+    const pick = (v: number[], max: boolean) => q[v.indexOf(max ? Math.max(...v) : Math.min(...v))]
+    const [tl, tr, br, bl] = [pick(s, false), pick(d, false), pick(s, true), pick(d, true)]
+    const area = Math.abs(q.reduce((a, p, i) => { const n = q[(i + 1) % 4]; return a + p[0] * n[1] - n[0] * p[1] }, 0)) / 2
+    if (area > 0.985 * W * H) { // the whole photo: the server keeps it as it is
+      out = document.createElement('canvas')
+      const k = Math.min(1, MAX / Math.max(W, H))
+      out.width = Math.round(W * k); out.height = Math.round(H * k)
+      out.getContext('2d')!.drawImage(img, 0, 0, out.width, out.height)
+    } else {
+      const len = (a: Pt, b: Pt) => Math.hypot(b[0] - a[0], b[1] - a[1])
+      const w = Math.max(len(tl, tr), len(bl, br)), h = Math.max(len(tl, bl), len(tr, br)), k = Math.min(1, MAX / Math.max(w, h))
+      // the photo at about the output's resolution: each of the warp's triangles draws from it
+      const ks = Math.min(1, (MAX * 1.25) / Math.max(W, H))
+      const small = document.createElement('canvas')
+      small.width = Math.round(W * ks); small.height = Math.round(H * ks)
+      small.getContext('2d')!.drawImage(img, 0, 0, small.width, small.height)
+      // the projective map of the unit square onto the quad (Heckbert), sampled on a grid fine enough that its
+      // piecewise-affine cells look straight
+      const [[ax, ay], [bx, by], [cx, cy], [ex, ey]] = [tl, tr, br, bl]
+      const dx1 = bx - cx, dx2 = ex - cx, dx3 = ax - bx + cx - ex, dy1 = by - cy, dy2 = ey - cy, dy3 = ay - by + cy - ey
+      const den = dx1 * dy2 - dx2 * dy1
+      const g = den ? (dx3 * dy2 - dx2 * dy3) / den : 0, hh = den ? (dx1 * dy3 - dx3 * dy1) / den : 0
+      const a = bx - ax + g * bx, b = ex - ax + hh * ex, dd = by - ay + g * by, e = ey - ay + hh * ey
+      const at = (u: number, v: number): Pt => {
+        const z = g * u + hh * v + 1
+        return [((a * u + b * v + ax) / z) / (W - 1), ((dd * u + e * v + ay) / z) / (H - 1)]
+      }
+      const N = 12
+      const mesh = Array.from({ length: N + 1 }, (_, r) => Array.from({ length: N + 1 }, (_, c) => at(c / N, r / N)))
+      out = document.createElement('canvas')
+      out.width = Math.max(10, Math.round(w * k)); out.height = Math.max(10, Math.round(h * k))
+      drawFlat(out, small, mesh)
+    }
+  } else return null
+  const turn = ((angle % 360) + 360) % 360
+  if (turn) {
+    const r = document.createElement('canvas'), side = turn % 180 === 90
+    r.width = side ? out.height : out.width; r.height = side ? out.width : out.height
+    const ctx = r.getContext('2d')!
+    ctx.translate(r.width / 2, r.height / 2); ctx.rotate((turn * Math.PI) / 180) // clockwise, as rotate90 on the server
+    ctx.drawImage(out, -out.width / 2, -out.height / 2)
+    out = r
+  }
+  const blob = await new Promise<Blob | null>((ok) => out.toBlob(ok, 'image/jpeg', 0.9))
+  return blob && URL.createObjectURL(blob)
 }
 
 /** A flat list of points back into rows of `cols`. */

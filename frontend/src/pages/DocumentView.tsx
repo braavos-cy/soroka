@@ -157,12 +157,14 @@ export default function DocumentView() {
       if (n === patchSeq.current) { loadDoc(); reloadStore() }
     })
   }
-  const edit = async (stage: string, value: any, reset = false) => {
+  /** Resolves to whether the server took the edit. */
+  const edit = async (stage: string, value: any, reset = false): Promise<boolean> => {
     try {
       const r = await api(`/api/pages/${page.id}/edit`, { body: { stage, value, reset } })
       if (r.warnings?.length) toast(t('warnings') + ': ' + r.warnings.join(', '))
       setMode('result'); loadPage(); loadDoc()
-    } catch (e: any) { setPreview(null); toast(e.detail) }
+      return true
+    } catch (e: any) { setPreview(null); toast(e.detail); return false }
   }
   const post = async (url: string, body?: any) => { try { await api(url, { method: 'POST', body }); loadPage(); loadDoc(); reloadStore() } catch (e: any) { toast(e.detail) } }
 
@@ -280,7 +282,7 @@ export default function DocumentView() {
           </div>
         </div>}
         <div className="stage-area">
-          {page ? <PageCanvas page={page} q={q} at={at} mode={mode} original={doc?.status === 'rejected' || (page.status === 'ready' && !page.has_image)} preview={preview} onShown={onShown} edit={(stage: string, v: any, reset?: boolean) => { edit(stage, v, reset); setMode('result') }} onCancelEdit={() => setMode('result')} />
+          {page ? <PageCanvas page={page} q={q} at={at} mode={mode} original={doc?.status === 'rejected' || (page.status === 'ready' && !page.has_image)} preview={preview} onShown={onShown} edit={(stage: string, v: any, reset?: boolean) => { const done = edit(stage, v, reset); setMode('result'); return done }} onCancelEdit={() => setMode('result')} />
             : <div className="muted stage-msg">{doc.pages.length ? t('loading') : <>{doc.status !== 'error' && <Loader2 size={16} className="spin" />} {doc.status_detail ? procText(t, doc.status_detail) : t('not_ready')}</>}</div>}
         </div>
         <div className="side">
@@ -518,7 +520,7 @@ function useAltHeld(): boolean {
   return on
 }
 
-function PageCanvas({ page, q, at, mode, preview, onShown, edit, onCancelEdit, original }: { page: any; q: string; at?: { text: string; off: number }; mode: string; preview: Preview | null; onShown: (angle: number) => void; edit: (stage: string, v: any, reset?: boolean) => void; onCancelEdit: () => void; original?: boolean }) {
+function PageCanvas({ page, q, at, mode, preview, onShown, edit, onCancelEdit, original }: { page: any; q: string; at?: { text: string; off: number }; mode: string; preview: Preview | null; onShown: (angle: number) => void; edit: (stage: string, v: any, reset?: boolean) => Promise<boolean>; onCancelEdit: () => void; original?: boolean }) {
   const { t } = useT()
   const [structure, setStructure] = useState<any>(null)
   const [holding, setComparing] = useState(false)
@@ -536,10 +538,24 @@ function PageCanvas({ page, q, at, mode, preview, onShown, edit, onCancelEdit, o
   // preview (ended before, the old image turned back for a moment)
   const pageImg: string | null = page.has_image ? page.render_url : null
   const [shownUrl, setShownUrl] = useState(pageImg)
-  const src = shownUrl ?? pageImg
+  // a crop just applied: the page cropped here at once (an approximation, see cropPreview), shown until the page has
+  // been processed again, as a turn is. cropWait: still waiting for that (a preview drawn after it is thrown away)
+  const [cropShot, setCropShotState] = useState<string | null>(null)
+  const cropWait = useRef(false)
+  const setCropShot = useCallback((url: string | null) => setCropShotState((old) => { if (old && old !== url) URL.revokeObjectURL(old); return url }), [])
+  useEffect(() => { cropWait.current = false; setCropShot(null) }, [page.id])
+  const applyCrop = (v: any) => {
+    cropWait.current = true
+    const forPage = page.id
+    import('../components/PageEditors').then((m) => m.cropPreview(page.original_url, v, page.recipe?.orientation?.angle || 0)).then((url) => {
+      if (url && cropWait.current && forPage === page.id) setCropShot(url); else if (url) URL.revokeObjectURL(url)
+    }, () => {})
+    edit('crop', v).then((ok) => { if (!ok) { cropWait.current = false; setCropShot(null) } })
+  }
+  const src = cropShot ?? shownUrl ?? pageImg
   useEffect(() => {
     if (['queued', 'processing'].includes(page.status)) return
-    const show = () => { setShownUrl(pageImg); onShown(page.recipe?.orientation?.angle || 0) }
+    const show = () => { setShownUrl(pageImg); onShown(page.recipe?.orientation?.angle || 0); cropWait.current = false; setCropShot(null) }
     if (!pageImg || !shownUrl || pageImg === shownUrl) return show()
     let off = false
     const next = new Image()
@@ -561,7 +577,7 @@ function PageCanvas({ page, q, at, mode, preview, onShown, edit, onCancelEdit, o
   }, [structure, q])
 
   if (page.status === 'error') return <div className="card err" style={{ maxWidth: 600 }}><b>{t('page_error')}</b><pre className="small" style={{ whiteSpace: 'pre-wrap' }}>{procText(t, page.error || '')}</pre></div>
-  if (mode === 'crop' && page.original_url) return <Suspense fallback={null}><CropEditor page={page} onApply={(v) => edit('crop', v)} onCancel={onCancelEdit} /></Suspense>
+  if (mode === 'crop' && page.original_url) return <Suspense fallback={null}><CropEditor page={page} onApply={applyCrop} onCancel={onCancelEdit} /></Suspense>
   if (mode === 'mesh' && page.flatten_source_url) return <Suspense fallback={null}><MeshEditor page={page} onApply={(mesh) => edit('dewarp', { mesh })}
     onReset={() => edit('dewarp', { mesh: null })} onCancel={onCancelEdit} /></Suspense>
   // a plain-text file: its text as it is, no page image
@@ -573,7 +589,7 @@ function PageCanvas({ page, q, at, mode, preview, onShown, edit, onCancelEdit, o
   // a quarter turn previewed: the page takes the place and the size its processed image will have (.pagewrap), and
   // the image on screen is turned and scaled into it, so nothing moves when the new one replaces it
   const im = shownImg.current
-  let tf = preview && !comparing ? `rotate(${(preview.rotate || 0) - (preview.deskew || 0)}deg)` : undefined
+  let tf = preview && !comparing && !cropShot ? `rotate(${(preview.rotate || 0) - (preview.deskew || 0)}deg)` : undefined
   let place: React.CSSProperties = {}, turned: React.CSSProperties = {}
   if (tf && Math.abs(preview?.rotate || 0) % 180 === 90 && im?.naturalWidth && im.offsetWidth) {
     const w = im.offsetWidth, h = im.offsetHeight
