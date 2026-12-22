@@ -2,7 +2,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useT } from '../i18n'
 import { CROP_COLORS, cropLabel, cropOptions } from './cropOptions'
-import { Maximize, RotateCcw } from 'lucide-react'
+import { Maximize, RotateCcw, Trash2 } from 'lucide-react'
 
 export type Pt = [number, number]
 type Mag = { x: number; y: number; px: number; py: number } | null
@@ -99,16 +99,142 @@ type DragStart = (i: number, e: React.PointerEvent) => void
 /** Draggable point i: a small visible dot centred exactly on the point, with a larger invisible area to grab it by
  *  (sizes in screen pixels). At the image border half of it sticks out past the picture (the svg has overflow: visible).
  *  Memoized: while dragging, only the moved point redraws. */
-const Handle = memo(function Handle({ i, x, y, r, scale, onDown, onDoubleClick }: {
+const Handle = memo(function Handle({ i, x, y, r, scale, onDown, onDoubleClick, selected }: {
   i: number; x: number; y: number; r: number; scale: number; onDown: DragStart; onDoubleClick?: (i: number) => void
+  selected?: boolean
 }) {
   return (
     <g style={{ cursor: 'grab' }} onPointerDown={(e) => onDown(i, e)} onDoubleClick={onDoubleClick && (() => onDoubleClick(i))}>
       <circle cx={x} cy={y} r={Math.max(r + 8, r >= CORNER_R ? HIT_CORNER : HIT_POINT) / scale} fill="transparent" />
-      <circle cx={x} cy={y} r={r / scale} fill="#fff" stroke="#2f6fed" strokeWidth={HANDLE_STROKE / scale} style={HANDLE_SHADOW} />
+      <circle cx={x} cy={y} r={(selected ? r + 1 : r) / scale} fill={selected ? '#f59e0b' : '#fff'} stroke={selected ? '#b45309' : '#2f6fed'}
+        strokeWidth={HANDLE_STROKE / scale} style={HANDLE_SHADOW} />
     </g>
   )
 })
+
+/** The editors' picture: no scrolling by touch, and no browser text selection (double-clicking an edge to add a
+ *  point selected the picture, which turned it blue). */
+const NO_SELECT: React.CSSProperties = { touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none' }
+
+// ---------------------------------------------------------------- selecting points
+type Box = [number, number, number, number] // x0, y0, x1, y1 in image pixels
+
+/** Drag a rectangle over the picture to select the points in it (Shift or Ctrl adds to the selection); a plain click
+ *  on the picture clears it. Shift/Ctrl-click on a point adds or removes that one. Delete or Backspace removes the
+ *  selected points (`onDelete`), Escape clears the selection. `pointIn(box)` lists the indices of the points in a box. */
+function useSelection(svgRef: React.RefObject<SVGSVGElement>, W: number, H: number, pointIn: (b: Box) => number[], onDelete: (sel: Set<number>) => void) {
+  const [sel, setSelState] = useState<Set<number>>(() => new Set())
+  const selRef = useRef(sel)
+  const setSel = useCallback((s: Set<number>) => { selRef.current = s; setSelState(s) }, [])
+  const [box, setBox] = useState<Box | null>(null)
+  const m = useRef<{ rect: DOMRect; at: Pt; add: boolean; base: Set<number>; box: Box | null } | null>(null)
+  const cur = useRef({ W, H, pointIn, onDelete })
+  cur.current = { W, H, pointIn, onDelete }
+  const toImg = (r: DOMRect, e: React.PointerEvent): Pt =>
+    [clamp(((e.clientX - r.left) / r.width) * cur.current.W, 0, cur.current.W - 1), clamp(((e.clientY - r.top) / r.height) * cur.current.H, 0, cur.current.H - 1)]
+  /** Start a selection rectangle (from a pointerdown on the picture). */
+  const begin = useCallback((e: React.PointerEvent) => {
+    if (e.button !== 0) return
+    (e.target as Element).setPointerCapture(e.pointerId)
+    const rect = svgRef.current!.getBoundingClientRect(), add = e.shiftKey || e.ctrlKey || e.metaKey
+    m.current = { rect, at: toImg(rect, e), add, base: add ? selRef.current : new Set(), box: null }
+    e.stopPropagation()
+  }, [svgRef])
+  const move = useCallback((e: React.PointerEvent) => {
+    const st = m.current
+    if (!st) return
+    const p = toImg(st.rect, e)
+    const b: Box = [Math.min(st.at[0], p[0]), Math.min(st.at[1], p[1]), Math.max(st.at[0], p[0]), Math.max(st.at[1], p[1])]
+    // a few screen pixels of jitter is still a click
+    const k = cur.current.W / st.rect.width
+    if (!st.box && Math.max(b[2] - b[0], b[3] - b[1]) < 4 * k) return
+    st.box = b
+    setBox(b)
+    setSel(new Set([...st.base, ...cur.current.pointIn(b)]))
+  }, [setSel])
+  const end = useCallback(() => {
+    const st = m.current
+    if (!st) return
+    m.current = null
+    if (!st.box && !st.add) setSel(new Set()) // a click on the picture: nothing selected
+    setBox(null)
+  }, [setSel])
+  const toggle = useCallback((i: number) => {
+    const s = new Set(selRef.current)
+    if (s.has(i)) s.delete(i); else s.add(i)
+    setSel(s)
+  }, [setSel])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selRef.current.size) {
+        e.preventDefault()
+        cur.current.onDelete(selRef.current)
+      } else if (e.key === 'Escape' && selRef.current.size) {
+        e.preventDefault()
+        setSel(new Set())
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [setSel])
+  /** Delete the selected points (the button for it, for touch screens without a Delete key). */
+  const remove = useCallback(() => { if (selRef.current.size) cur.current.onDelete(selRef.current) }, [])
+  return { sel, selRef, setSel, box, begin, move, end, toggle, remove }
+}
+
+/** A selected group being dragged: where it was grabbed, all points then, and which of them move. */
+type Group = { at: Pt; pts: Pt[]; idx: number[] }
+
+/** The group's points moved by the pointer's way since the grab (image pixels), as far as all of them stay inside the
+ *  W×H picture (per axis, so the group slides along the border). */
+function moveGroup(g: Group, p: Pt, W: number, H: number): Pt[] {
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity
+  for (const k of g.idx) { const [x, y] = g.pts[k]; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y) }
+  // a point already outside (a model's mesh can reach a little past the border) doesn't make the group jump
+  const dx = clamp(p[0] - g.at[0], Math.min(0, -x0), Math.max(0, W - 1 - x1))
+  const dy = clamp(p[1] - g.at[1], Math.min(0, -y0), Math.max(0, H - 1 - y1))
+  const on = new Set(g.idx)
+  return g.pts.map((q, k) => (on.has(k) ? [q[0] + dx, q[1] + dy] : q))
+}
+
+/** The selection rectangle being dragged. */
+function SelectBox({ box, scale }: { box: Box | null; scale: number }) {
+  if (!box) return null
+  return <rect x={box[0]} y={box[1]} width={box[2] - box[0]} height={box[3] - box[1]} fill="rgba(245,158,11,.12)" stroke="#f59e0b"
+    strokeWidth={1 / scale} strokeDasharray={`${4 / scale} ${3 / scale}`} pointerEvents="none" />
+}
+
+/** Take the selected points out of a control mesh. A grid can't lose a single point, so: rows and columns that are
+ *  selected whole are taken out (the ones either side then join; at least 2 of each stay), and every other selected
+ *  point is put back on the straight line between its nearest unselected neighbours along its row and its column. */
+export function removeMeshPoints(mesh: Pt[][], sel: Set<number>): Pt[][] {
+  const rows = mesh.length, cols = mesh[0].length
+  const on = (r: number, c: number) => sel.has(r * cols + c)
+  const R = [...Array(rows).keys()], C = [...Array(cols).keys()]
+  let keepR = R.filter((r) => !C.every((c) => on(r, c)))
+  let keepC = C.filter((c) => !R.every((r) => on(r, c)))
+  if (keepR.length < 2) keepR = R
+  if (keepC.length < 2) keepC = C
+  const g = keepR.map((r) => keepC.map((c) => mesh[r][c]))
+  const s = keepR.map((r) => keepC.map((c) => on(r, c)))
+  const lerp = (a: Pt, b: Pt, t: number): Pt => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+  return g.map((row, r) => row.map((q, c) => {
+    if (!s[r][c]) return q
+    const est: Pt[] = []
+    let a = c - 1, b = c + 1
+    while (a >= 0 && s[r][a]) a--
+    while (b < row.length && s[r][b]) b++
+    if (a >= 0 && b < row.length) est.push(lerp(row[a], row[b], (c - a) / (b - a)))
+    a = r - 1; b = r + 1
+    while (a >= 0 && s[a][c]) a--
+    while (b < g.length && s[b][c]) b++
+    if (a >= 0 && b < g.length) est.push(lerp(g[a][c], g[b][c], (r - a) / (b - a)))
+    if (!est.length) return q
+    return [est.reduce((v, p) => v + p[0], 0) / est.length, est.reduce((v, p) => v + p[1], 0) / est.length] as Pt
+  }))
+}
 
 /** Draggable edge i: a small bar lying along the edge from a to b (sizes in screen pixels). */
 const EdgeHandle = memo(function EdgeHandle({ i, ax, ay, bx, by, scale, onDown }: {
@@ -212,10 +338,12 @@ export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v
   const ptsRef = useRef(pts)
   const setPts = useCallback((next: Pt[]) => { ptsRef.current = next; setPtsState(next) }, [])
   const svgRef = useRef<SVGSVGElement>(null)
-  // dragging the inside of the shape moves all of it (drag = BODY): where it was grabbed, the points then and their bounds
+  // 4 corners: dragging the inside of the shape moves all of it (drag = BODY): where it was grabbed, the points then and their bounds
   const BODY = -1
   const grab = useRef<{ at: Pt; pts: Pt[]; x0: number; x1: number; y0: number; y1: number } | null>(null)
   // drag = corner index, 4 + edge index (quad: edge-midpoint bar), or BODY
+  // grabbing one of several selected points drags all of them
+  const group = useRef<Group | null>(null)
   const onMove: DragMove = (i, p) => {
     const cur = ptsRef.current
     if (i === BODY) {
@@ -231,6 +359,11 @@ export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v
       setPts(q)
       return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
     }
+    if (group.current) { // several selected points: they all move together
+      const next = moveGroup(group.current, p, W, H)
+      setPts(next)
+      return next[i]
+    }
     const to = mode === 'quad' ? convexLimit(cur, i, p, lim) : p
     setPts(cur.map((q, k) => (k === i ? to : q)))
     return to
@@ -238,11 +371,12 @@ export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v
   const d = useDrag(svgRef, W, H, onMove)
   const scale = d.scale
   const grabBody = useCallback((e: React.PointerEvent) => {
+    if (mode === 'mask') { sl.begin(e); return } // outline: the inside isn't dragged, a drag there selects points
     const at = d.start(BODY, e), cur = ptsRef.current
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity
     for (const [x, y] of cur) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y) }
     grab.current = { at, pts: cur, x0, x1, y0, y1 }
-  }, [d.start])
+  }, [d.start, mode])
   // outline: double-click an edge to add a point there, double-click a point to remove it (at least 4 stay)
   const addPoint = (i: number, e: React.MouseEvent) => {
     const r = svgRef.current!.getBoundingClientRect(), cur = ptsRef.current
@@ -251,8 +385,24 @@ export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v
   }
   const removePoint = useCallback((i: number) => {
     const cur = ptsRef.current
-    if (cur.length > 4) setPts(cur.filter((_, k) => k !== i))
+    if (cur.length > 4) { setPts(cur.filter((_, k) => k !== i)); sl.setSel(new Set()) }
   }, [setPts])
+  // outline: select points (drag a rectangle, Shift/Ctrl-click) and press Delete: the points either side then join.
+  // At least 4 stay: deleting more than that leaves out the selected points that come last
+  const sl = useSelection(svgRef, W, H,
+    (b) => (mode === 'mask' ? ptsRef.current.flatMap((p, i) => (p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] ? [i] : [])) : []),
+    (sel) => {
+      const cur = ptsRef.current
+      let drop = Math.min(sel.size, cur.length - 4)
+      if (drop <= 0) return
+      setPts(cur.filter((_, k) => !(sel.has(k) && drop-- > 0)))
+      sl.setSel(new Set())
+    })
+  const onPointDown = useCallback((i: number, e: React.PointerEvent) => {
+    if (mode === 'mask' && (e.shiftKey || e.ctrlKey || e.metaKey)) { sl.toggle(i); return }
+    const at = d.start(i, e), sel = sl.selRef.current
+    group.current = sel.has(i) && sel.size > 1 ? { at, pts: ptsRef.current, idx: [...sel] } : null
+  }, [mode, d.start, sl.toggle])
   // these only change with the page or the zoom, not while dragging
   const opts = useMemo(() => cropOptions(page.stages_detail, W, H), [page.stages_detail, W, H])
   const suggestions = useMemo(() => mode === 'quad' && opts.map((o, i) => (
@@ -262,12 +412,16 @@ export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v
   const hasAutoPoly = Array.isArray(autoPoly) && autoPoly.length > 4
   return (
     <div className="col" style={{ alignItems: 'center' }}>
-      <div className="imgwrap" style={{ touchAction: 'none' }}>
+      {mode === 'mask' && <div className="row"><span className="small muted">{t('outline_hint')}</span></div>}
+      <div className="imgwrap" style={NO_SELECT}>
         <img src={page.original_url} alt="" draggable={false} />
-        <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" {...d.svgProps}>
+        <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" {...d.svgProps}
+          onPointerMove={(e) => { d.svgProps.onPointerMove(e); sl.move(e) }}
+          onPointerUp={() => { d.svgProps.onPointerUp(); sl.end() }} onPointerLeave={() => { d.svgProps.onPointerLeave(); sl.end() }}>
+          {mode === 'mask' && <rect width={W} height={H} fill="transparent" onPointerDown={sl.begin} />}
           {suggestions}
           <polygon points={pts.map((p) => p.join(',')).join(' ')} fill="rgba(47,111,237,.12)" stroke="#2f6fed" strokeWidth={1.5 / scale}
-            style={{ cursor: d.drag === BODY ? 'grabbing' : 'move' }} onPointerDown={grabBody} />
+            style={{ cursor: mode === 'mask' ? 'crosshair' : d.drag === BODY ? 'grabbing' : 'move' }} onPointerDown={grabBody} />
           {mode === 'mask' && pts.map((p, i) => {
             const q = pts[(i + 1) % pts.length]
             return <line key={'e' + i} x1={p[0]} y1={p[1]} x2={q[0]} y2={q[1]} stroke="transparent" strokeWidth={14 / scale} style={{ cursor: 'copy' }}
@@ -278,9 +432,10 @@ export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v
             return <EdgeHandle key={'m' + i} i={4 + i} ax={p[0]} ay={p[1]} bx={q[0]} by={q[1]} scale={scale} onDown={d.start} />
           })}
           {pts.map((p, i) => (
-            <Handle key={i} i={i} x={p[0]} y={p[1]} r={mode === 'mask' ? 4 : CORNER_R} scale={scale}
-              onDown={d.start} onDoubleClick={mode === 'mask' ? removePoint : undefined} />
+            <Handle key={i} i={i} x={p[0]} y={p[1]} r={mode === 'mask' ? 4 : CORNER_R} scale={scale} selected={sl.sel.has(i)}
+              onDown={onPointDown} onDoubleClick={mode === 'mask' ? removePoint : undefined} />
           ))}
+          <SelectBox box={sl.box} scale={scale} />
         </svg>
         <Magnifier mag={d.mag} src={page.original_url} W={W} H={H} scale={scale} />
       </div>
@@ -291,6 +446,8 @@ export function CropEditor({ page, onApply, onCancel }: { page: any; onApply: (v
         ))}
         {mode === 'mask' && hasAutoPoly && <button onClick={() => setPts(autoPoly)}><RotateCcw size={15} /> {t('crop_auto')}</button>}
         <button title={t('full_page')} onClick={() => setPts(full)}><Maximize size={15} /></button>
+        {mode === 'mask' && sl.sel.size > 0 && <button onClick={sl.remove} disabled={pts.length <= 4}>
+          <Trash2 size={15} /> {t('delete_points')} ({sl.sel.size})</button>}
         <span className="spacer" />
         <button onClick={onCancel}>{t('cancel')}</button>
         <button className="primary" disabled={!changed} title={changed ? undefined : t('nothing_changed')}
@@ -335,6 +492,9 @@ function drawFlat(canvas: HTMLCanvasElement, img: HTMLImageElement, mesh: Pt[][]
   }
 }
 
+/** A flat list of points back into rows of `cols`. */
+const toRows = (pts: Pt[], cols: number): Pt[][] => Array.from({ length: pts.length / cols }, (_, r) => pts.slice(r * cols, (r + 1) * cols))
+
 /** An even grid (no flattening): the starting mesh when no model is chosen. */
 function identityMesh(rows = 11, cols = 8): Pt[][] {
   return Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => [c / (cols - 1), r / (rows - 1)] as Pt))
@@ -359,14 +519,39 @@ export function MeshEditor({ page, onApply, onReset, onCancel }: {
   // the latest mesh, for the per-frame drag callback (it can run before React re-renders with the new state)
   const meshRef = useRef(mesh)
   meshRef.current = mesh
+  // grabbing one of several selected points drags all of them
+  const group = useRef<Group | null>(null)
   const d = useDrag(svgRef, W, H, (i, p) => {
     const r = Math.floor(i / cols), c = i % cols
-    const next = meshRef.current.map((row, rr) => (rr === r ? row.map((q, cc) => (cc === c ? [p[0] / (W - 1), p[1] / (H - 1)] : q)) : row)) as Pt[][]
+    const g = group.current
+    const next = g // several selected points: they all move together (the group works in image pixels)
+      ? toRows(moveGroup(g, p, W, H).map((q) => [q[0] / (W - 1), q[1] / (H - 1)] as Pt), cols)
+      : meshRef.current.map((row, rr) => (rr === r ? row.map((q, cc) => (cc === c ? [p[0] / (W - 1), p[1] / (H - 1)] : q)) : row)) as Pt[][]
     meshRef.current = next
     setMesh(next)
-    return p
+    return g ? [next[r][c][0] * (W - 1), next[r][c][1] * (H - 1)] : p
   })
   const scale = d.scale
+  // select points (drag a rectangle, Shift/Ctrl-click) and press Delete: see removeMeshPoints
+  const sl = useSelection(svgRef, W, H,
+    (b) => meshRef.current.flatMap((row, r) => row.flatMap((q, c) => {
+      const x = q[0] * (W - 1), y = q[1] * (H - 1)
+      return x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3] ? [r * cols + c] : []
+    })),
+    (sel) => {
+      const next = removeMeshPoints(meshRef.current, sel)
+      meshRef.current = next
+      setMesh(next)
+      sl.setSel(new Set())
+    })
+  const onPointDown = useCallback((i: number, e: React.PointerEvent) => {
+    if (e.shiftKey || e.ctrlKey || e.metaKey) { sl.toggle(i); return }
+    const at = d.start(i, e), sel = sl.selRef.current
+    group.current = sel.has(i) && sel.size > 1
+      ? { at, pts: meshRef.current.flat().map((q) => [q[0] * (W - 1), q[1] * (H - 1)] as Pt), idx: [...sel] } : null
+  }, [d.start, sl.toggle, W, H])
+  // a new mesh from the server (another version of the page): its points are not the selected ones
+  useEffect(() => sl.setSel(new Set()), [page.recipe_version])
   // the preview redraws on every change of the mesh (cheap: ~150 triangles)
   useEffect(() => {
     const c = canvasRef.current, im = imgRef.current
@@ -381,17 +566,21 @@ export function MeshEditor({ page, onApply, onReset, onCancel }: {
     <div className="col" style={{ alignItems: 'stretch', width: '100%' }}>
       <div className="row"><span className="small muted">{t('mesh_hint')}</span></div>
       <div className="mesh-grid">
-        <div className="imgwrap" style={{ touchAction: 'none' }}>
+        <div className="imgwrap" style={NO_SELECT}>
           <img ref={imgRef} src={page.flatten_source_url} alt="" draggable={false}
             onLoad={(e) => setSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })} />
           {size && (
-            <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" {...d.svgProps}>
+            <svg ref={svgRef} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" {...d.svgProps}
+              onPointerMove={(e) => { d.svgProps.onPointerMove(e); sl.move(e) }}
+              onPointerUp={() => { d.svgProps.onPointerUp(); sl.end() }} onPointerLeave={() => { d.svgProps.onPointerLeave(); sl.end() }}>
+              <rect width={W} height={H} fill="transparent" onPointerDown={sl.begin} />
               {mesh.map((row, r) => <polyline key={'r' + r} points={row.map((q) => P(q).join(',')).join(' ')} fill="none" stroke="#2f6fed" strokeWidth={1 / scale} />)}
               {mesh[0].map((_, c) => <polyline key={'c' + c} points={mesh.map((row) => P(row[c]).join(',')).join(' ')} fill="none" stroke="#2f6fed" strokeWidth={1 / scale} />)}
               {mesh.flatMap((row, r) => row.map((q, c) => {
                 const [x, y] = P(q)
-                return <Handle key={r + '-' + c} i={r * cols + c} x={x} y={y} r={3.5} scale={scale} onDown={d.start} />
+                return <Handle key={r + '-' + c} i={r * cols + c} x={x} y={y} r={3.5} scale={scale} onDown={onPointDown} selected={sl.sel.has(r * cols + c)} />
               }))}
+              <SelectBox box={sl.box} scale={scale} />
             </svg>
           )}
           {size && <Magnifier mag={d.mag} src={page.flatten_source_url} W={W} H={H} scale={scale} />}
@@ -400,6 +589,7 @@ export function MeshEditor({ page, onApply, onReset, onCancel }: {
       </div>
       <div className="row editor-actions">
         {dw.mesh_edited && dw.model && <button onClick={onReset}><RotateCcw size={15} /> {t('reset_mesh')}</button>}
+        {sl.sel.size > 0 && <button onClick={sl.remove}><Trash2 size={15} /> {t('delete_points')} ({sl.sel.size})</button>}
         <span className="spacer" />
         <button onClick={onCancel}>{t('cancel')}</button>
         <button className="primary" disabled={!changed} title={changed ? undefined : t('nothing_changed')}

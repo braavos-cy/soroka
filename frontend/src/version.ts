@@ -1,2 +1,2 @@
 /** App version (major.minor.patch) shown next to the logo. Every commit bumps it (see CLAUDE.md). */
-export const VERSION = '5.18.6'
+export const VERSION = '5.19.0'
