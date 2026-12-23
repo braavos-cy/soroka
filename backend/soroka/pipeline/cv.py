@@ -137,9 +137,13 @@ def _paper_lighting(bg: np.ndarray, step: int = 8) -> np.ndarray:
 
 # ---------------------------------------------------------------- 3. page boundary
 def order_quad(pts: np.ndarray) -> np.ndarray:
+    """The corners clockwise from the top left one. Ordered by their direction from the middle: picking each corner
+    by its own rule (the largest x + y is the bottom right one, ...) took one corner twice on a page turned by about
+    45 degrees."""
     pts = np.asarray(pts, dtype=np.float32).reshape(4, 2)
-    s, d = pts.sum(1), np.diff(pts, axis=1).ravel()
-    return np.array([pts[np.argmin(s)], pts[np.argmin(d)], pts[np.argmax(s)], pts[np.argmax(d)]], dtype=np.float32)
+    v = pts - pts.mean(0)
+    pts = pts[np.argsort(np.arctan2(v[:, 1], v[:, 0]), kind="stable")]
+    return np.roll(pts, -int(np.argmin(pts.sum(1))), axis=0)
 
 
 def clamp_points(pts: np.ndarray, w: int, h: int) -> np.ndarray:

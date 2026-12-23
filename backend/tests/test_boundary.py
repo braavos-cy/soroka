@@ -1,4 +1,6 @@
+import cv2
 import numpy as np
+import pytest
 
 from soroka.pipeline import cv as C
 
@@ -24,3 +26,15 @@ def test_trimmed_crop_stays_inside_the_picture():
     img = np.full((1400, 1000, 3), (225, 230, 232), np.uint8)
     quad, _ = C.refine_quad(img, [[-30, -20], [1030, -10], [1020, 1430], [-15, 1420]])
     assert _inside(quad, img)
+
+
+@pytest.mark.parametrize("deg", range(-90, 91, 15))
+def test_corner_order_on_turned_pages(deg):
+    """Every corner once, clockwise: at 45 degrees one was taken twice."""
+    r = np.deg2rad(deg)
+    q = (np.array([[-200, -300], [200, -300], [200, 300], [-200, 300]]) @ np.array(
+        [[np.cos(r), np.sin(r)], [-np.sin(r), np.cos(r)]]) + 500).astype(np.float32)
+    o = C.order_quad(q[[2, 0, 3, 1]])
+    assert len({tuple(p) for p in o}) == 4
+    assert abs(cv2.contourArea(o) - 240000) < 10 and cv2.contourArea(o, True) > 0
+    assert o.sum(1).argmin() == 0
