@@ -73,6 +73,17 @@ def lock_page(db, page_id: int) -> None:
     db.execute(text("SELECT id FROM page WHERE id = :i FOR UPDATE"), {"i": page_id})
 
 
+def without_edits(data: dict | None) -> dict | None:
+    """The recipe with every step set by hand back to automatic, or None when there is none. The decision whether the
+    page is a document stays: it is not a correction of the picture, and pages left out by hand would come back."""
+    r = normalize(data)
+    edited = [s for s in EDITABLE if s != "acceptance" and r[s]["manual"]]
+    if not edited:
+        return None
+    r.update({s: copy.deepcopy(DEFAULT[s]) for s in edited})
+    return r
+
+
 def stage_index(stage: str) -> int:
     return STAGES.index(stage) if stage in STAGES else 0
 

@@ -767,3 +767,32 @@ def test_crop_is_voted_and_a_doubtful_one_goes_to_review(api, monkeypatch):
     assert "reason" not in crop["info"]
     q = page["recipe"]["crop"]["quad"]
     assert len(q) == 4 and all(0 <= x <= page["width"] - 1 and 0 <= y <= page["height"] - 1 for x, y in q)
+
+
+def test_reprocess_clears_manual_changes_and_reviewed_marks(api):
+    """Run again, a page is processed as if new; its edits stay in the history, and a decision that it is a document
+    stays in force."""
+    [d] = api.upload([("photo.jpg", document_photo(42))])
+    run_jobs()
+    pid = api.doc(d)["pages"][0]["id"]
+    auto = api.page(pid)["recipe"]
+    quad = [[0, 0], [200, 0], [200, 200], [0, 200]]
+    for stage, value in (("crop", {"quad": quad}), ("orientation", {"angle": 180}), ("ocr", {"langs": "eng"}),
+                         ("acceptance", {"value": "document"})):
+        assert api.post(f"/api/pages/{pid}/edit", json={"stage": stage, "value": value}).status_code == 200
+    run_jobs()
+    edited = api.page(pid)
+    assert edited["reviewed"] and edited["recipe"]["crop"]["quad"] == quad
+    assert api.post("/api/documents/bulk", json={"ids": [d], "action": "reprocess"}).status_code == 200
+    run_jobs()
+    page = api.page(pid)
+    r = page["recipe"]
+    assert page["status"] == "ready" and not page["reviewed"]
+    assert not any(r[s]["manual"] for s in ("crop", "orientation", "dewarp", "deskew", "cleanup", "ocr"))
+    assert r["crop"]["quad"] == auto["crop"]["quad"] and r["orientation"]["angle"] == auto["orientation"]["angle"]
+    assert r["ocr"]["langs"] == auto["ocr"]["langs"]
+    assert r["acceptance"]["manual"] and r["acceptance"]["value"] == "document"
+    # undo: the settings from before are in the history
+    assert api.post(f"/api/pages/{pid}/recipe/goto", json={"version": edited["recipe_version"]}).status_code == 200
+    run_jobs()
+    assert api.page(pid)["recipe"]["crop"]["quad"] == quad

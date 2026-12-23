@@ -211,8 +211,8 @@ export default function DocumentView() {
     ...(locked ? [] : [{ key: 'trash', label: t('to_trash'), icon: <Trash2 size={14} />, danger: true }]),
     ...(isAdmin && locked ? [{ key: 'purge', label: t('purge'), icon: <Trash2 size={14} />, danger: true }] : []),
   ]
-  const onMore = (k: string) => {
-    if (k === 'reprocess') post(`/api/documents/${doc.id}/reprocess`)
+  const onMore = async (k: string) => {
+    if (k === 'reprocess' && await dlg.confirm({ title: t('reprocess') + '?', message: t('confirm_reprocess'), ok: t('sel_reprocess') })) post(`/api/documents/${doc.id}/reprocess`)
     if (k === 'trash') toTrash()
     if (k === 'purge') purge()
   }

@@ -28,7 +28,7 @@ from ..deps import Principal, admin_reauth, audit, client_ip, ui_user
 from ..jobs import enqueue_document, enqueue_finalize, enqueue_page, enqueue_reindex
 from ..pdfout import has_pdf, write_pdf
 from ..pipeline.control import document_tier, reject, resume_processing, stop_page, stop_processing_many, worst
-from ..pipeline.recipe import add_version, apply_edit, default_recipe, lock_page, normalize
+from ..pipeline.recipe import add_version, apply_edit, default_recipe, lock_page, normalize, without_edits
 from ..search import (HIT_PARTS, MAX_HITS, NO_TEXT, build_tsquery, current_page_ids, documents_with_page, exact_filters,
                       exact_hit_filter, headlines_by_part, index_document, locate_hits, merge_hits, page_hits, phrase_match,
                       rank, reindex_now_or_later, split_hits)
@@ -584,7 +584,7 @@ def bulk(body: BulkIn, request: Request, p: Principal = Depends(ui_user), db: DB
             resume_processing(db, d)
     elif body.action == "reprocess":  # re-run the automatic stages of every selected live document
         docs = [d for d in docs if _reprocessable(d)]
-        jobs = [j for d in docs for j in _mark_reprocess(db, d)]
+        jobs = [j for d in docs for j in _mark_reprocess(db, d, p.user_id)]
         db.commit()
         # a few documents right away; a large selection goes to the backlog, so live uploads and edits come first
         _enqueue_reprocess(jobs, "default" if len(jobs) <= 20 else "low")
@@ -663,28 +663,36 @@ def _enqueue_rescue(doc_id: int, redo: list[int]) -> None:
 
 @router.post("/documents/{doc_id}/reprocess")
 def reprocess(doc_id: int, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
-    """Re-run automatic stages for all pages; manual corrections are kept."""
+    """Run every page through the automatic stages again, as if new; see _mark_reprocess for manual corrections."""
     d = _get_doc(db, doc_id)
     if not _reprocessable(d):
         raise HTTPException(409, "document_infected" if d.status == "infected" else "document_read_only")
-    jobs = _mark_reprocess(db, d)
+    jobs = _mark_reprocess(db, d, p.user_id)
     db.commit()
     _enqueue_reprocess(jobs, "default")
     return {"ok": True}
 
 
-def _mark_reprocess(db: DB, d: m.Document) -> list[tuple[str, int]]:
-    """Marks a document for re-running its automatic stages (manual corrections are kept) and returns the jobs to
-    queue once that is committed: one per page, or the whole document when the file was never split into pages
-    (it could not be read)."""
+def _mark_reprocess(db: DB, d: m.Document, user_id: int | None) -> list[tuple[str, int]]:
+    """Marks a document for re-running its automatic stages and returns the jobs to queue once that is committed: one
+    per page, or the whole document when the file was never split into pages (it could not be read). Manual
+    corrections go back to automatic, except whether a page is a document (a new recipe version: the page's history
+    has the old one), and pages are no longer marked as reviewed: what was checked was the earlier result."""
     pids = current_page_ids(db, d)
     if not pids:
         d.status = "queued"
         return [("document", d.id)]
+    # the pages locked first, always in the same order (see add_version)
+    db.query(m.Page.id).filter(m.Page.id.in_(pids)).order_by(m.Page.id).with_for_update().all()
+    for pg, data in db.query(m.Page, m.Recipe.data).options(defer(m.Page.text)) \
+            .join(m.Recipe, m.Recipe.id == m.Page.current_recipe_id).filter(m.Page.id.in_(pids)).populate_existing():
+        clean = without_edits(data)
+        if clean is not None:
+            add_version(db, pg, clean, user_id, "reset_all")
     # one statement for all pages (one query each made reprocessing a large folder take minutes); updated_at is
     # what the scheduler goes by when it looks for work without a job
-    db.query(m.Page).filter(m.Page.id.in_(pids)).update({"status": "queued", "updated_at": now()},
-                                                         synchronize_session=False)
+    db.query(m.Page).filter(m.Page.id.in_(pids)).update(
+        {"status": "queued", "reviewed": False, "updated_at": now()}, synchronize_session=False)
     d.status = "processing"
     return [("page", pid) for pid in pids]
 

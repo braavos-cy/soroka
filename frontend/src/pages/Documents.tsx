@@ -429,6 +429,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   const bulk = async (action: string, extra: any = {}) => {
     // folders sent to the trash are deleted (only their documents can be restored): asked first, as in the sidebar
     if (action === 'trash' && fSel.size && !(await dlg.confirm({ title: t('to_trash') + '?', message: t('confirm_trash_folders'), ok: t('to_trash'), danger: true }))) return
+    if (action === 'reprocess' && !(await dlg.confirm({ title: t('reprocess') + '?', message: t('confirm_reprocess'), ok: t('sel_reprocess') }))) return
     const ids = [...sel], fids = [...fSel]
     try {
       await api('/api/documents/bulk', { body: { ids, folder_ids: fids, action, ...extra } })
