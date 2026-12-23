@@ -402,7 +402,7 @@ def test_folder_zip_keeps_subfolders(api):
     [b] = api.upload([("b.jpg", document_photo(18))], folder_id=sub)
     r = api.post("/api/documents/download-zip", json={"ids": [], "kind": "text", "folder_ids": [top]})
     names = set(zipfile.ZipFile(io.BytesIO(r.content)).namelist())
-    assert names == {f"Top/Sub/{b}_b.jpg.txt", f"Top/{a}_a.jpg.txt"}
+    assert names == {f"Top/Sub/{b}_b.txt", f"Top/{a}_a.txt"}
 
 
 def test_renaming_a_top_level_folder_to_a_taken_name_is_refused(api):

@@ -153,7 +153,7 @@ const FolderRow = memo(function FolderRow({ f, kids, selected, over, acts }: Fol
   return (
     <tr className={'folder-row' + (selected ? ' sel' : '') + (over ? ' drop' : '')} style={{ cursor: 'pointer' }} {...folderProps(f.id, acts)}>
       <td onClick={(e) => e.stopPropagation()}><input type="checkbox" checked={selected} onChange={() => acts.toggle(f.id)} /></td>
-      <td className="title-cell"><div className="card-title"><FolderIcon size={16} /><b>{f.name}</b><FolderCounts f={f} kids={kids} /></div></td>
+      <td className="title-cell"><div className="card-title"><FolderIcon size={16} /><b title={f.name}>{f.name}</b><FolderCounts f={f} kids={kids} /></div></td>
       <td /><td><TagChips ids={f.tags} /></td><td colSpan={3} />
     </tr>
   )

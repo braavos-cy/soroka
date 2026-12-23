@@ -14,6 +14,10 @@ export interface CropOption {
 
 const isQuad = (q: any): q is Pt[] => Array.isArray(q) && q.length === 4 && q.every((p) => Array.isArray(p) && p.length === 2)
 
+/** Inside the picture: pages processed before the server did this can have options reaching past its edge. */
+const inside = (q: Pt[], W: number, H: number): Pt[] =>
+  q.map(([x, y]) => [Math.max(0, Math.min(W - 1, x)), Math.max(0, Math.min(H - 1, y))])
+
 function similar(a: Pt[], b: Pt[], tol: number): boolean {
   return a.every((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1]) < tol)
 }
@@ -26,9 +30,10 @@ export function cropOptions(stages: any, W: number, H: number, maxOthers = 3): C
   const tol = 0.03 * Math.hypot(W, H)
   const out: CropOption[] = []
   const auto = stages?.crop?.auto
-  if (isQuad(auto)) out.push({ key: 'auto', quad: auto, auto: true })
+  if (isQuad(auto)) out.push({ key: 'auto', quad: inside(auto, W, H), auto: true })
   const cands: any[] = [...(stages?.crop?.info?.candidates || [])]
     .filter((c) => isQuad(c.quad))
+    .map((c) => ({ ...c, quad: inside(c.quad, W, H) }))
     .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
   let n = 0
   for (const c of cands) {

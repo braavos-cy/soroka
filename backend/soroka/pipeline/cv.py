@@ -142,6 +142,11 @@ def order_quad(pts: np.ndarray) -> np.ndarray:
     return np.array([pts[np.argmin(s)], pts[np.argmin(d)], pts[np.argmax(s)], pts[np.argmax(d)]], dtype=np.float32)
 
 
+def clamp_points(pts: np.ndarray, w: int, h: int) -> np.ndarray:
+    """The points moved into a w x h picture (its last pixel is w - 1, h - 1)."""
+    return np.clip(np.asarray(pts, dtype=np.float32), 0, [w - 1, h - 1])
+
+
 def _convex(q: np.ndarray) -> bool:
     return bool(cv2.isContourConvex(q.astype(np.float32).reshape(-1, 1, 2)))
 
@@ -607,7 +612,7 @@ def detect_boundary(img: np.ndarray) -> tuple[list[Candidate], Candidate, str, d
     grad = _colour_gradient(lab)
     # ink: thin dark strokes (text, rules), found as the difference between the text-free view and the photo
     ink = ((lab[..., 0] - cv2.cvtColor(small, cv2.COLOR_BGR2LAB)[..., 0].astype(np.float32)) > 40).astype(np.float32)
-    cands = _scored_quads(_detected_quads(small, g, lab), lab, grad, ink, s)
+    cands = _scored_quads(_detected_quads(small, g, lab), lab, grad, ink, s, img.shape[:2])
     flat = _looks_flat_scan(small)
     if flat > 0.7:
         _penalize_ink_outside(cands, ink, s)
@@ -647,9 +652,11 @@ def _detected_quads(small: np.ndarray, g: np.ndarray, lab: np.ndarray) -> list[t
 
 
 def _scored_quads(raw: list[tuple[str, np.ndarray]], lab: np.ndarray, grad: np.ndarray, ink: np.ndarray,
-                  s: float) -> list[Candidate]:
+                  s: float, size: tuple[int, int]) -> list[Candidate]:
     """Every detected quad scored on the boundary evidence, plus the 3 best Hough-line quads not found already;
-    quads that independent detectors agree on get a small boost. Quads back in full-resolution coords (1 / s)."""
+    quads that independent detectors agree on get a small boost. Quads back in full-resolution coords (1 / s), inside the
+    picture (`size`: its height, width): a detector that pushes the sides outwards can put them past its edge."""
+    H, W = size
     scored = [(name, q, *_score_page_quad(q, lab, grad, ink)) for name, q in raw]
     hough = sorted(((q, *_score_page_quad(q, lab, grad, ink)) for q in _quads_hough(lab)), key=lambda x: -x[1])
     for q, sc, sig in hough[:3]:
@@ -660,7 +667,7 @@ def _scored_quads(raw: list[tuple[str, np.ndarray]], lab: np.ndarray, grad: np.n
         agree = sorted({n for j, (n, r, _, _) in enumerate(scored) if j != i and n != name and quad_iou(q, r) > 0.92})
         sig["agree_with"] = agree
         sc = min(1.0, sc + 0.05 * min(2, len(agree)))
-        cands.append(Candidate(name, {"quad": (q / s).round(1).tolist()}, round(sc, 3), sig))
+        cands.append(Candidate(name, {"quad": clamp_points((q / s).round(1), W, H).round(1).tolist()}, round(sc, 3), sig))
     return cands
 
 
@@ -812,8 +819,10 @@ def _paper_dist(lab: np.ndarray, ref: np.ndarray) -> np.ndarray:
 def refine_quad(img: np.ndarray, quad: list, max_frac: float = 0.08, max_far: float = 0.25) -> tuple[list, dict]:
     """Trim background left inside a detected page quad: along each side, a solid band whose colour differs from the
     paper next to it (table, floor, fingers) is cut off, at most max_frac of the page per side. Text and ruled lines
-    are removed first (closing), and trimming stops at the first clean paper row, so the page itself is never cut."""
-    q = order_quad(np.array(quad, dtype=np.float32))
+    are removed first (closing), and trimming stops at the first clean paper row, so the page itself is never cut.
+    The result is always inside the picture."""
+    ph, pw = img.shape[:2]
+    q = order_quad(clamp_points(quad, pw, ph))
     w = max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[3]))
     h = max(np.linalg.norm(q[3] - q[0]), np.linalg.norm(q[2] - q[1]))
     sc = 900 / max(w, h)
@@ -855,6 +864,7 @@ def refine_quad(img: np.ndarray, quad: list, max_frac: float = 0.08, max_far: fl
     if trimmed < 2:
         return [[float(x), float(y)] for x, y in q], {"trimmed": 0.0}
     back = cv2.perspectiveTransform(new.reshape(-1, 1, 2), np.linalg.inv(M)).reshape(4, 2)
+    back = clamp_points(back, pw, ph)
     info = {"trimmed": round(trimmed / max(W, H), 4),
             "depths": {k: [round(a / (H if i % 2 == 0 else W), 3), round(b / (H if i % 2 == 0 else W), 3)]
                        for i, (k, (a, b)) in enumerate(zip(("top", "right", "bottom", "left"),

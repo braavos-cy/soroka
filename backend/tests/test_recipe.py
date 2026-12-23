@@ -85,3 +85,10 @@ def test_greek_lookalikes_in_greek_lines_only():
     assert [w["text"] for w in greek_lookalikes(half)] == ["ΝΑΙ/", "YES", "ΟΧΙ/", "NO"]
     russian = line("Иванов", "А.А.")
     assert greek_lookalikes(russian) == russian
+
+
+def test_crop_points_are_kept_inside_the_picture():
+    pts = [[-20, -5], [120, 0], [100, 230], [10, 199.5]]
+    want = [[0, 0], [99, 0], [99, 199], [10, 199]]
+    assert apply_edit(default_recipe(), "crop", {"quad": pts}, size=(100, 200))["crop"]["quad"] == want
+    assert apply_edit(default_recipe(), "crop", {"polygon": pts}, size=(100, 200))["crop"]["polygon"] == want

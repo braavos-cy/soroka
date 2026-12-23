@@ -384,6 +384,10 @@ button.danger-fill { background: var(--bad); border-color: var(--bad); color: #f
 ::-webkit-scrollbar-corner { background: transparent; }
 .card-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .card-title .t { flex: 1; }
+/* a long folder name: at most two lines on a tile, one line in the list (as wide as the cell allows), then "…" */
+.folder-card .card-title .t { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.folder-row .card-title > svg { flex: none; }
+.folder-row .card-title > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pages-count { flex: none; display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--muted); }
 .results { position: relative; min-height: calc(100vh - 160px); padding-bottom: 24px; }
 .band { position: absolute; z-index: 3; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 2px; pointer-events: none; }

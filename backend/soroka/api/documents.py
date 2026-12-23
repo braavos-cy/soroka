@@ -1143,7 +1143,8 @@ def edit_page(page_id: int, body: EditIn, request: Request, p: Principal = Depen
         raise HTTPException(400, "not_editable_for_text_page")
     rec = db.get(m.Recipe, pg.current_recipe_id) if pg.current_recipe_id else None
     try:
-        new = apply_edit(rec.data if rec else default_recipe(), body.stage, body.value, body.reset)
+        new = apply_edit(rec.data if rec else default_recipe(), body.stage, body.value, body.reset,
+                         size=(pg.width, pg.height))
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     st = (pg.stages or {}).get(body.stage, {})

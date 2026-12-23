@@ -95,9 +95,18 @@ def _points(pts, code: str, lo: int, hi: int) -> list[list[float]]:
     return [[_num(x, code), _num(y, code)] for x, y in pts]
 
 
-def apply_edit(recipe: dict, stage: str, value: dict | None, reset: bool = False) -> dict:
+def _inside(pts: list[list[float]], size: tuple[int, int] | None) -> list[list[float]]:
+    """Crop points moved into the picture (`size`: its width, height; None or 0 = not known, left as they are)."""
+    if not size or not all(size):
+        return pts
+    w, h = size
+    return [[max(0.0, min(w - 1.0, x)), max(0.0, min(h - 1.0, y))] for x, y in pts]
+
+
+def apply_edit(recipe: dict, stage: str, value: dict | None, reset: bool = False,
+               size: tuple[int, int] | None = None) -> dict:
     """Return a new recipe with a user edit. reset=True returns the stage to automatic. A value it cannot use raises
-    ValueError with the error code."""
+    ValueError with the error code. size: the page picture's width and height; crop points are kept inside it."""
     r = normalize(recipe)
     if stage not in EDITABLE:
         raise ValueError("stage_not_editable")
@@ -130,9 +139,9 @@ def apply_edit(recipe: dict, stage: str, value: dict | None, reset: bool = False
                 raise ValueError("bad_quad")
             v = {"mode": "quad"}
         elif v.get("polygon") is not None:  # page outline
-            v = {"polygon": _points(v["polygon"], "bad_polygon", 4, 400), "mode": "mask"}
+            v = {"polygon": _inside(_points(v["polygon"], "bad_polygon", 4, 400), size), "mode": "mask"}
         else:
-            v = {"quad": _points(v.get("quad"), "bad_quad", 4, 4), "mode": "quad"}
+            v = {"quad": _inside(_points(v.get("quad"), "bad_quad", 4, 4), size), "mode": "quad"}
         v["method"] = "manual"
     if stage == "dewarp":
         cur = r["dewarp"]
