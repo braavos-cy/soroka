@@ -1,5 +1,6 @@
 # Page models (MobileSAM Apache-2.0, SyntheticDoc MIT), the document classifier's image encoder (OpenCLIP ViT-B/32,
-# MIT) and the page orientation model (PP-LCNet, Apache-2.0), as ONNX: the app needs onnxruntime only.
+# MIT), the page orientation model (PP-LCNet, Apache-2.0) and the page corner model (DocAligner, Apache-2.0), as ONNX:
+# the app needs onnxruntime only.
 # Built once into its own image (soroka-models:<version>, see ensure.sh) because it downloads torch and the
 # checkpoints (> 1 GB): as a stage of the backend build it lived only in the build cache, which Docker clears,
 # and every backend build then downloaded everything again. The result image holds just /models.
@@ -28,6 +29,11 @@ RUN python /src/export_docclass.py /models
 RUN curl -fsSL -o /models/docorient_pplcnet.onnx \
       https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx/resolve/7330ab7039123e46af2dc03154b9969aa412c61d/inference.onnx \
     && echo "af9a0a4f317ff0709ce752067807f819cb15d883f8ecad89f28df1c6ee2d9c92  /models/docorient_pplcnet.onnx" | sha256sum -c
+# the 4 corners of a page in a photo: DocAligner, its largest model (fastvit_sa24, DocsaidLab, Apache-2.0), already
+# ONNX; pinned to a revision of the Hugging Face copy and checked
+RUN curl -fsSL -o /models/docaligner.onnx \
+      https://huggingface.co/kittypdf/DocAligner-ONNX/resolve/b5bcc39f281246b5a62ee671bb262b82f7f00328/docaligner-fastvit-sa24.onnx \
+    && echo "7f9f5a8935b2eb22b3ee0245d34996063f54562df390d34714af2d76928695bc  /models/docaligner.onnx" | sha256sum -c
 
 FROM scratch
 COPY --from=build /models /models

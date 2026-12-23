@@ -26,8 +26,12 @@ FLATTEN = {"low": ("flatten_low.onnx", 512, 720), "high": ("flatten_high.onnx", 
 MODEL_FILES = ("sam_encoder.onnx", "sam_decoder.onnx", FLATTEN["low"][0], FLATTEN["high"][0])
 
 
+def has_model(name: str) -> bool:
+    return os.path.exists(os.path.join(MODELS_DIR, name))
+
+
 def available() -> bool:
-    return all(os.path.exists(os.path.join(MODELS_DIR, f)) for f in MODEL_FILES)
+    return all(has_model(f) for f in MODEL_FILES)
 
 
 @functools.lru_cache(maxsize=None)

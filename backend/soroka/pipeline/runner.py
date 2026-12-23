@@ -35,6 +35,7 @@ from . import cv as C
 from . import docclass as D
 from . import docorient as R
 from . import ocr as O
+from . import cropvote as V
 from . import pagemodel as PM
 from .control import finalize_document, force_saved, halted, marked_non_document, worst
 from .recipe import STAGES, add_version, lock_page, normalize, stage_index
@@ -553,6 +554,9 @@ def _crop_stage(run: PageRun, orig: np.ndarray, rescue: list | None) -> float:
         return alt["score"]
     if run.auto("crop"):
         cands, chosen, tier, sig = C.detect_boundary(orig)
+        if V.available():
+            return _voted_crop(run, orig, cands, chosen, sig)
+        # without the page corner model: the edge detectors' best quad
         run.candidates("crop", cands, chosen)
         # trim background bands still inside the chosen quad (desk strips along an edge)
         quad, refine = C.refine_quad(orig, chosen.value["quad"])
@@ -570,6 +574,50 @@ def _crop_stage(run: PageRun, orig: np.ndarray, rescue: list | None) -> float:
     return (run.stages.get("crop", {}).get("info", {}) or {}).get("score", 0.5)
 
 
+CURVED_VOTES = 3  # MobileSAM answers (of 4) that must agree on the outline before a page is cropped along its bent edges
+
+
+def _voted_crop(run: PageRun, orig: np.ndarray, cands: list[C.Candidate], detected: C.Candidate, sig: dict) -> float:
+    """The crop the page models agree on (cropvote): sure -> OK, else "needs review" with the reason (`reason`:
+    few_agree, half_page, no_page_found) and the most likely crop in place. The other answers and the edge detectors'
+    quads (`cands`, `detected` their best) are options in the editor. A photographed page with bent edges (a bound
+    book) is cropped along its outline and flattened. Returns the boundary score."""
+    crop = run.recipe["crop"]
+    is_scan = _is_scan(detected, sig)
+    page = V.find_page(orig, scan=is_scan)
+    votes = {k: page[k] for k in ("agree", "found", "half", "votes")}
+    page_mask = {"reason": "scan"} if is_scan else {}
+    if page["quad"] is None:
+        # nothing to go by (an empty picture): the detectors' best quad, to be looked at
+        method, quad, reason = detected.method, detected.value["quad"], "no_page_found"
+        crop.update({"quad": quad, "method": method, "mode": "quad", "polygon": None})
+    else:
+        method, quad = "model_vote", page["quad"]
+        reason = None if page["sure"] else ("few_agree" if page["agree"] < V.NEED else "half_page")
+        crop.update({"quad": quad, "method": method, "mode": "quad", "polygon": page["outline"]})
+        if page["outline"]:
+            page_mask.update({"bend": round(PM.outline_bend(page["outline"]), 4), "area": page["area"], "votes": page["outline_votes"]})
+            if not is_scan and page["outline_votes"] >= CURVED_VOTES and V.bent(page["outline"], page["area"]):
+                corners = PM.mask_corners(np.array(page["outline"], np.float32))
+                method, quad = "page_mask", corners.round(1).tolist()
+                crop.update({"mode": "mask", "quad": quad})
+    total = max(1, page["found"])
+    score = round(page["agree"] / total, 3)
+    voted = [C.Candidate("model_vote", {"quad": quad}, score, {"agree": page["agree"]})] if page["quad"] else []
+    voted += [C.Candidate("model_vote", {"quad": q}, round(n / total, 3), {"agree": n}) for n, q in page["others"]]
+    options = voted + cands
+    run.candidates("crop", options, voted[0] if voted else detected)
+    run.set_auto_value("crop", crop["polygon"] if crop["mode"] == "mask" else quad)
+    run.record("crop", "done", "low" if reason else "high", method, score=score, **({"reason": reason} if reason else {}),
+               **votes, flat_scan=sig["flat_scan"], page_mask=page_mask,
+               candidates=[{"method": c.method, "score": c.score, "quad": c.value["quad"]} for c in options])
+    return score
+
+
+def _is_scan(chosen: C.Candidate, sig: dict) -> bool:
+    return chosen.method in ("full_frame", "blank_border") and sig.get("flat_scan", 0.0) > 0.7
+
+
 def _outline_crop(crop: dict, orig: np.ndarray, chosen: C.Candidate, sig: dict) -> tuple[str, dict]:
     """Photos: the page outline from MobileSAM (follows curved and partly covered pages; editable). Curved pages
     (bound books, curls) are cropped along it and flattened; flat pages and scans keep the exact 4-corner crop
@@ -577,8 +625,7 @@ def _outline_crop(crop: dict, orig: np.ndarray, chosen: C.Candidate, sig: dict) 
     the whole frame): there MobileSAM outlines the text area instead of the page. Updates `crop`; returns the crop
     method and what the outline step found."""
     method = chosen.method
-    is_scan = chosen.method in ("full_frame", "blank_border") and sig.get("flat_scan", 0.0) > 0.7
-    polygon, page_mask = (None, {"reason": "scan"}) if is_scan else PM.page_outline(orig)
+    polygon, page_mask = (None, {"reason": "scan"}) if _is_scan(chosen, sig) else PM.page_outline(orig)
     if polygon:
         bend = PM.outline_bend(polygon)
         page_mask["bend"] = round(bend, 4)

@@ -12,6 +12,8 @@ export interface CropOption {
   n?: number  // 1-based number among the non-automatic options
 }
 
+const VOTE = 'model_vote'
+
 const isQuad = (q: any): q is Pt[] => Array.isArray(q) && q.length === 4 && q.every((p) => Array.isArray(p) && p.length === 2)
 
 /** Inside the picture: pages processed before the server did this can have options reaching past its edge. */
@@ -34,7 +36,9 @@ export function cropOptions(stages: any, W: number, H: number, maxOthers = 3): C
   const cands: any[] = [...(stages?.crop?.info?.candidates || [])]
     .filter((c) => isQuad(c.quad))
     .map((c) => ({ ...c, quad: inside(c.quad, W, H) }))
-    .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+    // what the page models saw first, in the order given (the larger page around a suspected half, then by votes)
+    .sort((a, b) => a.method === VOTE || b.method === VOTE ? Number(b.method === VOTE) - Number(a.method === VOTE)
+      : (b.score ?? 0) - (a.score ?? 0))
   let n = 0
   for (const c of cands) {
     if (n >= maxOthers) break

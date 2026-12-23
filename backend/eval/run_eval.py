@@ -51,7 +51,7 @@ class FakeRun(R.PageRun):
 
 
 def _patch(orig_img):
-    R.load_original = lambda page: orig_img
+    R.load_original = lambda page, notes=None: orig_img
     R._store_outputs = lambda run, page, img, text_pdf, structured, text, lang, ext, img_bytes=None: (
         setattr(page, "text", text), setattr(page, "language", lang))
     appsettings.get = lambda db, key: appsettings.DEFAULTS.get(key)

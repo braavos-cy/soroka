@@ -5,8 +5,9 @@ import { plural, useT } from '../i18n'
 import { useStore } from '../store'
 import { FileName, fmtDate, TierBadge } from '../components/Pickers'
 import { pressable, useDialog } from '../components/ui'
-import { Check, FileX, PenSquare } from 'lucide-react'
+import { AlertTriangle, Check, FileX, PenSquare } from 'lucide-react'
 import { cropLabel, cropOptions } from '../components/cropOptions'
+import { stageWhy } from '../components/stageWhy'
 
 type Item = { page_id: number; document_id: number; title: string; tier: string; page_no: number; received_at: string; flagged: { stage: string; tier: string; method: string }[]; thumb_v: string | null }
 const LIMIT = 100 // pages asked for at once (the server's default); "100+" when there are more
@@ -29,6 +30,8 @@ export default function ReviewPage() {
   useEffect(() => { setDetail(null); setPicked(null); if (cur) api(`/api/pages/${cur.page_id}`).then(setDetail).catch((e) => toast(e.detail)) }, [cur?.page_id])
 
   const opts = detail ? cropOptions(detail.stages_detail, detail.width, detail.height) : []
+  // why the page is here: the reason of every step marked on it
+  const why = cur && detail ? cur.flagged.flatMap((f) => stageWhy(t, f.stage, detail.stages_detail?.[f.stage]).map((l) => `${t('stage_' + f.stage)}: ${l}`)) : []
   const act = useCallback(async (kind: 'accept' | 'non_document' | 'open') => {
     if (!cur) return
     if (kind === 'open') return nav(`/doc/${cur.document_id}?page=${cur.page_no || 1}`)  // the page under review
@@ -77,6 +80,7 @@ export default function ReviewPage() {
               <button onClick={() => act('open')}><PenSquare size={15} /> {t('open_editor')}</button>
               <button className="danger" onClick={() => act('non_document')}><FileX size={15} /> {t('not_document')}</button>
             </div>
+            {why.length > 0 && <div className="stage-why">{why.map((l) => <div key={l} className="icon-text"><AlertTriangle size={14} /><span>{l}</span></div>)}</div>}
             {opts.length > 1 && detail.original_url ? (
               <>
                 <div className="small muted">{t('candidates')} — {t('stage_crop')}</div>

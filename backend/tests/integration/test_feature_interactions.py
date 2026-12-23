@@ -745,3 +745,25 @@ def test_page_outline_is_found_on_demand_on_a_scan(api):
     page = api.page(pid)
     assert page["status"] == "ready" and page["recipe"]["crop"]["mode"] == "mask"
     assert api.post("/api/pages/999999/outline").status_code == 404
+
+
+def test_crop_is_voted_and_a_doubtful_one_goes_to_review(api, monkeypatch):
+    """The page models agree on a clear photo: cropped, nothing to check. When they do not, the page is in the review
+    queue with the reason; run again with the models agreeing, it leaves it."""
+    from soroka.pipeline import cropvote as V
+    monkeypatch.setattr(V, "NEED", 9)  # more than there are answers: never sure
+    [d] = api.upload([("photo.jpg", document_photo(41))])
+    run_jobs()
+    pid = api.doc(d)["pages"][0]["id"]
+    crop = api.page(pid)["stages_detail"]["crop"]
+    assert crop["tier"] == "low" and crop["info"]["reason"] == "few_agree"
+    assert pid in [x["page_id"] for x in api.get("/api/review").json()]
+    monkeypatch.undo()
+    assert api.post(f"/api/documents/{d}/reprocess").status_code == 200
+    run_jobs()
+    page = api.page(pid)
+    crop = page["stages_detail"]["crop"]
+    assert crop["method"] == "model_vote" and crop["tier"] == "high" and crop["info"]["agree"] >= 5
+    assert "reason" not in crop["info"]
+    q = page["recipe"]["crop"]["quad"]
+    assert len(q) == 4 and all(0 <= x <= page["width"] - 1 and 0 <= y <= page["height"] - 1 for x, y in q)

@@ -469,6 +469,32 @@ synthetic sets (80 pages x 3 modes x 2 strengths) and 69/69 real pages, colour-m
 the OCR A/B is unchanged by construction. The shown image changes on 50/69 real pages, most only in small spots.
 Cost: ~0.04 s per A4 page (one paper estimate serves both images). Tests: `tests/test_cleanup.py`.
 
+## 2026-12-23 — the crop is voted by two models (MobileSAM + DocAligner)
+
+**Change** (`cropvote.py`, `runner.py: _voted_crop`). The automatic crop came from the edge detectors in `cv.py`, with
+MobileSAM only for curved photos. Now, on every picture page, DocAligner (4 corners) and MobileSAM (mask) each look at
+the picture in 4 turns. Answers that overlap by IoU >= 0.9 form groups; the largest is the page. 5 of 8 agreeing:
+cropped. Fewer, or a clean shape 1.6-2.6 times as large around it (half a passport): "needs review", with the most
+likely crop in place and the others offered. The edge detectors' quads stay as options, and are the fallback without
+the model.
+
+- DocAligner gets a black border of 20 % of the longest side; where it finds nothing, stretched contrast, then a 5 %
+  border on the original. It misses pages with weak edges and pages touching the picture's edge. Black + grey borders
+  voting together: not better. MobileSAM is best without a border.
+- MobileSAM stops early once at least 5 answers exist and all agree (not on bent pages): same verdict on 150/150, half
+  the runs.
+- The result is not trimmed (`refine_quad`): that cut more of the page off (90th percentile 5.2 % against 1.8 %).
+- `order_quad` took one corner twice on pages turned by about 45 degrees (9 % of random turned quads): now ordered by
+  angle around the middle; the same result on all others.
+
+**Measured.** 150 pictures (passports, scans, photos, turned, badly lit; the truth of the real ones marked by eye):
+108 right, 2 wrong, 40 to review (24 of those suggestions right). The 2 wrong: a passport of which every answer takes
+only the photo page, and a white page on white. `eval.run_eval` on every third picture of both synthetic sets (28
+documents): crop IoU >= 0.9 on 23 -> 28, OCR word recall 0.867 -> 0.930, kept / rejected unchanged.
+
+**Cost** (4 workers side by side, one thread each): the vote takes ~5 s on a page where all agree, 10-15 s on a doubtful
+one. Peak memory of a 12 MP page: 1.3 GB.
+
 ## Known gaps / next steps
 
 - 2/40 hard-set documents are still rejected (1/40 with branch `crop-choice-agreement`, see 2026-11-25): dark,
