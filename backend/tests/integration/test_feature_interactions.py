@@ -398,11 +398,29 @@ def test_folder_zip_keeps_subfolders(api):
 
     top = api.post("/api/folders", json={"name": "Top"}).json()["id"]
     sub = api.post("/api/folders", json={"name": "Sub", "parent_id": top}).json()["id"]
-    [a] = api.upload([("a.jpg", document_photo(17))], folder_id=top)
-    [b] = api.upload([("b.jpg", document_photo(18))], folder_id=sub)
+    api.upload([("a.jpg", document_photo(17))], folder_id=top)
+    api.upload([("b.jpg", document_photo(18))], folder_id=sub)
     r = api.post("/api/documents/download-zip", json={"ids": [], "kind": "text", "folder_ids": [top]})
     names = set(zipfile.ZipFile(io.BytesIO(r.content)).namelist())
-    assert names == {f"Top/Sub/{b}_b.txt", f"Top/{a}_a.txt"}
+    assert names == {"Top/Sub/b.txt", "Top/a.txt"}
+
+
+def test_originals_zip_has_the_structure_selected(api):
+    import io
+    import zipfile
+
+    top = api.post("/api/folders", json={"name": "Top"}).json()["id"]
+    sub = api.post("/api/folders", json={"name": "Sub", "parent_id": top}).json()["id"]
+    api.upload([("a.jpg", document_photo(17))], folder_id=top)
+    api.upload([("b.jpg", document_photo(18))], folder_id=sub)
+    [c] = api.upload([("c.jpg", document_photo(19))])
+    [c2] = api.upload([("c.jpg", document_photo(20))])
+    r = api.post("/api/documents/download-zip", json={"ids": [c, c2], "kind": "original", "folder_ids": [top]})
+    names = sorted(zipfile.ZipFile(io.BytesIO(r.content)).namelist())
+    assert names == ["Top/Sub/b.jpg", "Top/a.jpg", "c (2).jpg", "c.jpg"]
+    run_jobs()  # the PDFs exist once the pages are processed
+    r = api.post("/api/documents/download-zip", json={"ids": [c, c2], "kind": "pdf"})
+    assert sorted(zipfile.ZipFile(io.BytesIO(r.content)).namelist()) == ["c (2).pdf", "c.pdf"]
 
 
 def test_renaming_a_top_level_folder_to_a_taken_name_is_refused(api):

@@ -669,7 +669,7 @@ td.nowrap { white-space: nowrap; }
 .toast { display: flex; align-items: center; gap: 14px; }
 .toast-act { background: none; border: none; color: var(--accent-weak); font-weight: 600; padding: 2px 4px; text-transform: none; }
 .toast-act:hover:not(:disabled) { text-decoration: underline; }
-/* selection bar: "More" (ZIP, re-process) only on phones, where six actions did not fit */
+/* selection bar: "More" (downloads, re-process) only on phones, where six actions did not fit */
 .sel-actions .sel-more { display: none; }
 @media (max-width: 640px) {
   .sel-actions > .sel-more-item { display: none; }

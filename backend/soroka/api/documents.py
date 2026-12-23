@@ -809,7 +809,7 @@ def download(doc_id: int, kind: str = "pdf", inline: bool = False, p: Principal 
         files = db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all()
         if len(files) == 1:
             return _file_response(files[0].blob_key, _original_name(files[0]), files[0].mime)
-        return zip_response([(f"{f.id}_{_original_name(f)}", f.blob_key) for f in files], name + ".zip")
+        return zip_response([(_original_name(f), f.blob_key) for f in files], name + ".zip")
     raise HTTPException(400, "bad_kind")
 
 
@@ -821,9 +821,10 @@ class ZipIn(BaseModel):
 
 def _zip_download_entries(db: DB, body: ZipIn) -> list[tuple[str, "ZipSource"]]:
     entries: list[tuple[str, ZipSource]] = []
+    originals: set[tuple[str, int]] = set()  # (folder in the zip, file) already in it
 
     def add(d: m.Document, prefix: str = "") -> None:
-        name = f"{prefix}{d.id}_{_safe_name(title_stem(d.title))}"
+        name = prefix + _safe_name(title_stem(d.title))
         if body.kind == "pdf":  # put together while the zip is sent, one at a time
             entries.append((name + ".pdf", lambda sdb, i=d.id: write_pdf(_current_pages(sdb, sdb.get(m.Document, i)))))
         elif body.kind == "text":
@@ -832,7 +833,10 @@ def _zip_download_entries(db: DB, body: ZipIn) -> list[tuple[str, "ZipSource"]]:
             if d.status == "infected":  # left out: malware is never handed out
                 return
             files = db.query(m.FileOriginal).filter(m.FileOriginal.id.in_(d.source_file_ids or [-1])).all()
-            entries.extend((f"{name}/{_original_name(f)}", f.blob_key) for f in files)
+            for f in files:  # as selected: no folder per document; repeated names get " (2)" (_unique_name)
+                if (prefix, f.id) not in originals:  # one file split into several documents: once
+                    originals.add((prefix, f.id))
+                    entries.append((prefix + _original_name(f), f.blob_key))
 
     _zip_entries(db, body, add)
     return entries

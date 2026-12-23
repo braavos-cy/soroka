@@ -449,7 +449,7 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
   }
   const restoreIds = (ids: number[]) => api('/api/documents/bulk', { body: { ids, action: 'restore' } })
     .then(() => { toast(t('restored') + `: ${ids.length}`); load(); reload(); window.dispatchEvent(new Event('soroka:reload')) }).catch((e) => toast(e.detail))
-  const downloadZip = () => api('/api/documents/download-zip/ticket', { body: { ids: [...sel], folder_ids: [...fSel], kind: 'pdf' } })
+  const downloadZip = (kind: 'original' | 'pdf') => api('/api/documents/download-zip/ticket', { body: { ids: [...sel], folder_ids: [...fSel], kind } })
     .then((r) => downloadUrl(r.url)).catch((e) => toast(errText(t, e.detail)))
   const rescue = async (id: number) => { try { await api(`/api/documents/${id}/rescue`, { method: 'POST' }); load(); reload() } catch (e: any) { toast(e.detail) } }
   /** Rejected: every selected document saved as a document, in one request (processed pages are not run again) */
@@ -645,13 +645,15 @@ export default function DocumentsPage({ view }: { view: 'active' | 'rejected' | 
             <FolderMenu label={t('sel_move')} onPick={(f) => bulk('move', { folder_id: f })} />
             <TagAdder exclude={[]} icon={<TagIcon size={16} />} label={t('sel_tag_add')} onAdd={(id) => bulk('tag_add', { tag_ids: [id] })} />
             <TagAdder exclude={[]} icon={<Tags size={16} />} label={t('sel_tag_remove')} noCreate onAdd={(id) => bulk('tag_remove', { tag_ids: [id] })} />
-            <button className="sel-more-item" onClick={downloadZip}><Download size={16} /> <span>{t('sel_zip')}</span></button>
+            <Menu className="sel-more-item" icon={<Download size={16} />} label={t('download')} align="right"
+              items={[{ key: 'original', label: t('sel_dl_originals') }, { key: 'pdf', label: t('sel_dl_pdfs') }]}
+              onSelect={(k) => downloadZip(k as 'original' | 'pdf')} />
             <button className="sel-more-item" onClick={() => bulk('reprocess')} title={t('reprocess')}><RefreshCw size={16} /> <span>{t('sel_reprocess')}</span></button>
             <button className="danger" onClick={() => bulk('trash')}><Trash2 size={16} /> <span>{t('to_trash')}</span></button>
-            {/* phone: six actions did not fit the bar (labels on top of each other); the two used least go in here */}
+            {/* phone: six actions did not fit the bar (labels on top of each other); downloads and re-processing go in here */}
             <Menu className="sel-more" icon={<MoreHorizontal size={16} />} label={t('more')} caret={false} align="right"
-              items={[{ key: 'zip', label: t('sel_zip'), icon: <Download size={14} /> }, { key: 'reprocess', label: t('sel_reprocess'), icon: <RefreshCw size={14} /> }]}
-              onSelect={(k) => (k === 'zip' ? downloadZip() : bulk('reprocess'))} />
+              items={[{ key: 'original', label: t('sel_dl_originals'), icon: <Download size={14} /> }, { key: 'pdf', label: t('sel_dl_pdfs'), icon: <Download size={14} /> }, { key: 'reprocess', label: t('sel_reprocess'), icon: <RefreshCw size={14} /> }]}
+              onSelect={(k) => (k === 'reprocess' ? bulk('reprocess') : downloadZip(k as 'original' | 'pdf'))} />
           </>}
           {view === 'rejected' && sel.size > 0 && <button title={t('rescue')} onClick={rescueSelected}><LifeBuoy size={16} /> <span><span className="lbl-wide">{t('rescue')}</span><span className="lbl-narrow">{t('rescue_short')}</span></span></button>}
           {view === 'trash' && sel.size > 0 && <button onClick={() => bulk('restore')}><ArchiveRestore size={16} /> <span>{t('restore')}</span></button>}
