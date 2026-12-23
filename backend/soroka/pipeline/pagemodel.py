@@ -145,7 +145,7 @@ def _iou(a: np.ndarray, b: np.ndarray) -> float:
     return float((a & b).sum() / max(1, (a | b).sum()))
 
 
-def page_outline(img: np.ndarray, rotations: tuple | None = None) -> tuple[list | None, dict]:
+def page_outline(img: np.ndarray, rotations: tuple | None = None, force: bool = False) -> tuple[list | None, dict]:
     """Editable page outline (polygon in original pixels) found by MobileSAM from the page's text block, or None
     with the reason (no text block, no agreement, outline covering almost the whole picture, models missing).
 
@@ -155,7 +155,9 @@ def page_outline(img: np.ndarray, rotations: tuple | None = None) -> tuple[list 
     also runs turned left and upside down, and the page is where at least 3 of the 4 masks agree (2 of 3 when one
     turn found no text to start from). With no clear majority (most masks far from the voted outline) there is no
     outline and the regular 4-corner crop stays. Each run hands in its best mask, also one covering nearly the whole
-    picture, so the vote sees what every orientation saw. `rotations`: run exactly these (evaluation scripts)."""
+    picture, so the vote sees what every orientation saw. `rotations`: run exactly these (evaluation scripts).
+    `force` (asked for by hand): the best outline there is, whatever its size, also without a text block to start
+    from or a clear majority; None only when MobileSAM finds nothing at all."""
     if not available():
         return None, {"reason": "models_missing"}
     small, s = C.downscale(img, 1000)
@@ -163,7 +165,7 @@ def page_outline(img: np.ndarray, rotations: tuple | None = None) -> tuple[list 
 
     def run(rot: int) -> None:
         im = small if rot == 0 else cv2.rotate(small, ROTATE[rot][0])
-        m, info = _outline_mask(im)
+        m, info = _outline_mask(im, force)
         per_rot[str(rot)] = info
         if m is not None:
             found[rot] = (m if rot == 0 else cv2.rotate(m, ROTATE[rot][1])).astype(bool)
@@ -191,12 +193,17 @@ def page_outline(img: np.ndarray, rotations: tuple | None = None) -> tuple[list 
         support = sum(_iou(x, m.astype(bool)) >= SUPPORT_IOU for x in masks)
         info["support"] = f"{support}/{len(masks)}"
         if support < need:  # the masks split (e.g. 2 against 2): none of them is trusted
-            return None, {"reason": "no_agreement", **info}
+            if not force:
+                return None, {"reason": "no_agreement", **info}
+            # asked for by hand: the mask closest to all the others
+            m = max(masks, key=lambda x: sum(_iou(x, y) for y in masks)).astype(np.uint8)
     area = float(m.mean())
     # nearly the whole picture: the page fills the frame, the regular crop already has it
-    if not 0.12 <= area <= 0.95:
+    if not force and not 0.12 <= area <= 0.95:
         return None, {"reason": "mask_area", "area": round(area, 3), **info}
     cnts, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not cnts:
+        return None, {"reason": "no_plausible_mask", **info}
     c = max(cnts, key=cv2.contourArea)
     poly = cv2.approxPolyDP(c, 0.0025 * cv2.arcLength(c, True), True).reshape(-1, 2).astype(np.float32) / s
     scores = [v["score"] for v in per_rot.values() if "score" in v]
@@ -204,11 +211,15 @@ def page_outline(img: np.ndarray, rotations: tuple | None = None) -> tuple[list 
         "area": round(area, 3), "points": len(poly), "score": max(scores), "used": len(masks), **info}
 
 
-def _outline_mask(small: np.ndarray) -> tuple[np.ndarray | None, dict]:
+def _outline_mask(small: np.ndarray, force: bool = False) -> tuple[np.ndarray | None, dict]:
     """The page mask (uint8, small's size) MobileSAM finds from the text block in this orientation, or None when there
     is no text to start from or no mask holds most of it. The largest mask that holds the text block is taken, also
-    one covering nearly the whole picture: whether that is the page or the whole photo is for the vote to decide."""
+    one covering nearly the whole picture: whether that is the page or the whole photo is for the vote to decide.
+    `force`: without a text block, start from the middle of the picture; take MobileSAM's best guess, however small."""
     hull = text_block(small, C._paper_view(small))
+    if hull is None and force:
+        h, w = small.shape[:2]
+        hull = np.array([[x * w, y * h] for x, y in ((.25, .25), (.75, .25), (.75, .75), (.25, .75))], np.float32)
     if hull is None:
         return None, {"reason": "no_text_block"}
     (x0, y0), (x1, y1) = hull.min(0), hull.max(0)
@@ -224,13 +235,13 @@ def _outline_mask(small: np.ndarray) -> tuple[np.ndarray | None, dict]:
             best = m
     if best is None:  # else MobileSAM's own best guess, if it still holds most of the text
         i = int(np.argmax(scores))
-        if covers[i] >= 0.8:
+        if covers[i] >= 0.8 or force:
             best = masks[i]
     if best is None:
         return None, {"reason": "no_plausible_mask", "scores": [round(float(v), 3) for v in scores]}
     m = _clean(_drop_colour(best, small))
     area = float(m.mean())
-    if area < 0.12:
+    if area < (0.001 if force else 0.12):
         return None, {"reason": "mask_area", "area": round(area, 3)}
     return m, {"area": round(area, 3), "score": round(float(scores.max()), 3)}
 

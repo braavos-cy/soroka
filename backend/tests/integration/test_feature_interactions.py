@@ -722,3 +722,26 @@ def test_an_upload_of_stored_files_leaves_no_event_and_empty_events_are_purged(a
         db.commit()
         assert purge_empty_events(db) == 1
     assert events() == n + 2
+
+
+def test_page_outline_is_found_on_demand_on_a_scan(api):
+    """Asked for by hand, MobileSAM's outline comes back for any page, also a scan, and can be applied."""
+    import io
+
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.open(io.BytesIO(document_photo(31))).crop((380, 420, 380 + 1240, 420 + 1754)).save(buf, "JPEG", quality=92)
+    [d] = api.upload([("scan.jpg", buf.getvalue())])
+    run_jobs()
+    pid = api.doc(d)["pages"][0]["id"]
+    page = api.page(pid)
+    assert page["recipe"]["crop"]["mode"] == "quad"  # a scan is never cropped along an outline by itself
+    r = api.post(f"/api/pages/{pid}/outline")
+    assert r.status_code == 200, r.text
+    polygon = r.json()["polygon"]
+    assert api.page(pid)["recipe_version"] == page["recipe_version"]  # only returned, nothing changed
+    assert api.post(f"/api/pages/{pid}/edit", json={"stage": "crop", "value": {"polygon": polygon}}).status_code == 200
+    run_jobs()
+    page = api.page(pid)
+    assert page["status"] == "ready" and page["recipe"]["crop"]["mode"] == "mask"
+    assert api.post("/api/pages/999999/outline").status_code == 404

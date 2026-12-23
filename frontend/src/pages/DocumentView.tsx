@@ -890,6 +890,16 @@ function StageEditor({ stage, page, rec, edit, setMode, mode, preview, setPrevie
   useEffect(() => {
     setDeskew(rec.deskew.angle); setCl({ mode: rec.cleanup.mode || 'gray', strength: rec.cleanup.strength ?? 1 }); setOcrLangs(rec.ocr.langs || 'rus+eng')
   }, [page.recipe_version])
+  const { toast } = useStore()
+  const [finding, setFinding] = useState(false)
+  // no outline yet (a scan, or none was sure enough): MobileSAM is run on the page now (temporary, to try it out)
+  const findOutline = async () => {
+    setFinding(true)
+    try {
+      const r = await api(`/api/pages/${page.id}/outline`, { method: 'POST' })
+      await edit('crop', { polygon: r.polygon })
+    } catch (e: any) { toast(e.detail) } finally { setFinding(false) }
+  }
   // the angle asked for last: a second press may come before the page read again tells the first one's
   const angle = (preview as Preview | null)?.angle ?? (rec.orientation.angle || 0)
   // the page shown turns at once (a preview); the page is processed again meanwhile and its new image replaces it
@@ -913,8 +923,8 @@ function StageEditor({ stage, page, rec, edit, setMode, mode, preview, setPrevie
         <div className="col" style={{ gap: 8 }}>
           <div className="seg wrap">
             <button className={cm === 'quad' ? 'active' : ''} onClick={() => cm !== 'quad' && edit('crop', { mode: 'quad' })}>{t('crop_corners')}</button>
-            <button className={cm === 'mask' ? 'active' : ''} disabled={!hasOutline} title={hasOutline ? undefined : t('no_outline_hint')}
-              onClick={() => cm !== 'mask' && edit('crop', { mode: 'mask' })}>{t('crop_outline')}</button>
+            <button className={cm === 'mask' ? 'active' : ''} disabled={finding} title={hasOutline ? undefined : t('find_outline_hint')}
+              onClick={() => { if (!hasOutline) findOutline(); else if (cm !== 'mask') edit('crop', { mode: 'mask' }) }}>{t(finding ? 'finding_outline' : 'crop_outline')}</button>
             <button className={cm === 'none' ? 'active' : ''} onClick={() => cm !== 'none' && edit('crop', { mode: 'none' })}>{t('crop_none')}</button>
           </div>
           <div className="row"><button className={mode === 'crop' ? 'active' : ''} onClick={() => setMode(mode === 'crop' ? 'result' : 'crop')}><Crop size={15} /> {t('edit_crop')}</button></div>

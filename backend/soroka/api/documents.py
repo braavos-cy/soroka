@@ -992,6 +992,7 @@ def _unique_name(name: str, used: set[str]) -> str:
 # thumbnail): up to a few hundred MB of memory and a second of CPU each. At most this many at once: a viewer
 # paging quickly through a long scan had every request thread drawing at once, beyond the container's memory.
 _DRAW = threading.BoundedSemaphore(2)
+_OUTLINE = threading.Lock()  # MobileSAM run from the page view: one at a time
 
 
 def _get_page(db: DB, page_id: int, lock: bool = False) -> m.Page:
@@ -1179,6 +1180,27 @@ def edit_page(page_id: int, body: EditIn, request: Request, p: Principal = Depen
         _apply_acceptance(db, pg, new["acceptance"]["value"], p)
     enqueue_page(pg.id, "quality" if unfinished else body.stage, "default")
     return {"ok": True, "warnings": warnings}
+
+
+@router.post("/pages/{page_id}/outline")
+def find_outline(page_id: int, p: Principal = Depends(ui_user), db: DB = Depends(get_db)):
+    """The page outline MobileSAM finds, for any page: also one processing was not sure of.
+    Only returned (a few seconds): the page changes when it is applied, as a crop edit. Temporary, to try it out."""
+    from ..pipeline import pagemodel as PM  # lazy: OpenCV is not loaded at API startup
+    from ..pipeline.runner import load_original
+    pg = _get_page(db, page_id)
+    _check_page_editable(db, pg)
+    if pg.kind != "image":
+        raise HTTPException(400, "not_editable_for_text_page")
+    db.close()  # no database connection held meanwhile (what is read of the page is loaded)
+    with _OUTLINE:
+        img = _load_original(pg, load_original)
+        if img is None:
+            raise HTTPException(404, "not_ready")
+        polygon, info = PM.page_outline(img, force=True)
+    if not polygon or len(polygon) < 4:
+        raise HTTPException(422, "outline_unavailable" if info["reason"] == "models_missing" else "no_outline")
+    return {"polygon": polygon, "info": info}
 
 
 def _apply_acceptance(db: DB, pg: m.Page, value: str, p: Principal) -> None:
